@@ -2,7 +2,7 @@
   "name": "helix-vscode",
   "displayName": "Helix",
   "description": "A VS Code sidebar Webview UI for Helix.",
-  "version": "0.0.209",
+  "version": "0.0.217",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -172,11 +172,10 @@
             "messageEntryMaxBytes": 8192,
             "watermarkMaxEntries": 4096,
             "captureSystemPromptSections": true,
-            "contextPointers": true,
             "exportGapResyncs": true
           },
           "additionalProperties": false,
-          "description": "Optional OTLP trace export through the bundled DSH tracing plugin. One user turn is one trace. In the ref modes each message publishes once, at its birth span, and a checkpoint span marks the full context as an ordered ref list, so a trace rebuilds its own turn and the whole conversation context rebuilds from the conversation's pooled traces. Every trace is sent to each configured destination. Content capture is off by default, and the message content mode selects whether the context repeats on every span (full) or publishes once as content-addressed refs.",
+          "description": "Optional OTLP trace export through the bundled DSH tracing plugin. One user turn is one trace. In the refs mode each message publishes once, at its birth span, and a checkpoint span marks the full context as an ordered ref list, so a trace rebuilds its own turn and the whole conversation context rebuilds from the conversation's pooled traces. Every trace is sent to each configured destination. Content capture is off by default, and the message content mode selects whether the context repeats on every span (full) or publishes once as content-addressed refs.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -244,19 +243,13 @@
               "type": "string",
               "enum": [
                 "full",
-                "refs",
-                "objects",
-                "checkpoint",
-                "omit"
+                "refs"
               ],
               "default": "full",
-              "markdownDescription": "Shape of `gen_ai.input.messages`. The ref modes publish each message once and send a short content hash in its place, so a consumer rebuilds the context from the refs.",
+              "markdownDescription": "Shape of the model input capture. The refs mode publishes each message once under a short content hash, and leaves `gen_ai.input.messages` unset: a consumer rebuilds the context from the refs.",
               "enumDescriptions": [
                 "Repeat the captured context on every span. The shipped behaviour.",
-                "Set the ordered ref list. Vendor dashboards show an empty prompt; a ref resolver rebuilds it.",
-                "Keep the same refs in schema-valid message objects: { \"role\": …, \"parts\": [], \"ref\": … }.",
-                "Set the full captured context on checkpoint spans only. Delta spans leave the attribute off.",
-                "Never set the attribute. The dsh.message_refs attributes carry the context."
+                "Leave the attribute off. The `dsh.refs.input.*` attributes carry the context, and a ref resolver rebuilds the prompt."
               ]
             },
             "maxSpansBetweenResyncs": {
@@ -330,11 +323,6 @@
               "type": "boolean",
               "default": true,
               "markdownDescription": "Publish one ref per system prompt section, and the section refs of a runtime context snapshot. Needs DSH 0.2.1-rc.2 or newer and `capturePrompts`; otherwise the whole prompt is one ref."
-            },
-            "contextPointers": {
-              "type": "boolean",
-              "default": true,
-              "markdownDescription": "Add the session log pointers `dsh.surface_seq_start`, `dsh.surface_seq_end`, `dsh.surface_generation`, and `dsh.event_seq`, so a consumer that can read the durable session log repairs missing entries."
             },
             "exportGapResyncs": {
               "type": "boolean",

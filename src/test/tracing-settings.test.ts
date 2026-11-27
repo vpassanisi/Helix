@@ -210,7 +210,6 @@ test('buildRuntimeTracingConfig resolves credentials and drops empty endpoints',
     messageEntryMaxBytes: 4096,
     watermarkMaxEntries: 256,
     captureSystemPromptSections: false,
-    contextPointers: false,
     exportGapResyncs: false,
   })
   const secrets = secretStore({ [otelEndpointSecretKey('a')]: 'stored-a' })
@@ -235,7 +234,6 @@ test('buildRuntimeTracingConfig resolves credentials and drops empty endpoints',
       messageEntryMaxBytes: config.messageEntryMaxBytes,
       watermarkMaxEntries: config.watermarkMaxEntries,
       captureSystemPromptSections: config.captureSystemPromptSections,
-      contextPointers: config.contextPointers,
       exportGapResyncs: config.exportGapResyncs,
     },
     {
@@ -246,7 +244,6 @@ test('buildRuntimeTracingConfig resolves credentials and drops empty endpoints',
       messageEntryMaxBytes: 4096,
       watermarkMaxEntries: 256,
       captureSystemPromptSections: false,
-      contextPointers: false,
       exportGapResyncs: false,
     },
     'every message-ref setting reaches the plugin config',
@@ -294,7 +291,7 @@ test('buildSidebarTracingSettings reports configured credentials without values'
 test('validateTracingMessageRefs keeps the ref settings resolvable', () => {
   validateTracingMessageRefs(settings())
   validateTracingMessageRefs(settings({ enabled: true, endpoints: [endpoint()], inputMessagesMode: 'refs' }))
-  validateTracingMessageRefs(settings({ inputMessagesMode: 'omit', resyncOn: [], maxSpansBetweenResyncs: 0 }))
+  validateTracingMessageRefs(settings({ inputMessagesMode: 'refs', resyncOn: [], maxSpansBetweenResyncs: 0 }))
 
   assert.throws(() => validateTracingMessageRefs(settings({ maxSpansBetweenResyncs: 100_001 })), /Resync cadence/)
   assert.throws(() => validateTracingMessageRefs(settings({ refHashLength: 7 })), /Ref hash length/)

@@ -118,7 +118,6 @@ test('the message-ref settings carry the plugin defaults', () => {
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.messageEntryMaxBytes, 8192)
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.watermarkMaxEntries, 4096)
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.captureSystemPromptSections, true)
-  assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.contextPointers, true)
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.exportGapResyncs, true)
   assert.deepEqual(DEFAULT_OTEL_TRACING_SETTINGS.resyncOn, ['exportGap', 'unknownEvent'], 'the checkpoint defaults keep only the repairs the structural checks cannot make alone')
 })
@@ -133,7 +132,6 @@ test('normalizeOtelTracingSettings falls back per message-ref field', () => {
     messageEntryMaxBytes: 32,
     watermarkMaxEntries: 32,
     captureSystemPromptSections: 'yes',
-    contextPointers: null,
     exportGapResyncs: 0,
   })
   assert.equal(normalized.inputMessagesMode, 'full')
@@ -143,7 +141,6 @@ test('normalizeOtelTracingSettings falls back per message-ref field', () => {
   assert.equal(normalized.messageEntryMaxBytes, 8192)
   assert.equal(normalized.watermarkMaxEntries, 4096)
   assert.equal(normalized.captureSystemPromptSections, true)
-  assert.equal(normalized.contextPointers, true)
   assert.equal(normalized.exportGapResyncs, true)
 
   const refs = normalizeOtelTracingSettings({
@@ -156,6 +153,13 @@ test('normalizeOtelTracingSettings falls back per message-ref field', () => {
   assert.equal(refs.maxSpansBetweenResyncs, 0, 'zero is a real choice: it checkpoints only at session start')
   assert.equal(refs.refHashLength, 16)
   assert.equal(refs.refEncoding, 'hex')
+})
+
+test('a removed message mode falls back to the shipped default', () => {
+  for (const legacy of ['objects', 'checkpoint', 'omit']) {
+    const stored = normalizeOtelTracingSettings({ ...DEFAULT_OTEL_TRACING_SETTINGS, inputMessagesMode: legacy as never })
+    assert.equal(stored.inputMessagesMode, 'full', `${legacy} is gone, so a stored value of it normalizes to full`)
+  }
 })
 
 test('normalization keeps known resync triggers in the canonical order', () => {
@@ -178,7 +182,6 @@ test('isOtelTracingSettings rejects damaged message-ref settings', () => {
   assert.equal(isOtelTracingSettings({ ...settings, messageEntryMaxBytes: 63 }), false)
   assert.equal(isOtelTracingSettings({ ...settings, watermarkMaxEntries: 63 }), false)
   assert.equal(isOtelTracingSettings({ ...settings, resyncOn: ['route', 'teleport'] }), false)
-  assert.equal(isOtelTracingSettings({ ...settings, contextPointers: 'true' as never }), false)
 })
 
 test('persistedOtelTracingSettings keeps every message-ref setting and copies the trigger list', () => {

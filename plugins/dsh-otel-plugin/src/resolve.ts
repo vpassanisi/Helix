@@ -11,15 +11,15 @@ import { computeRoot, unpackRefs } from './refs.ts'
  * whole conversation, across traces: an entry publishes once at its birth span, and the
  * trace of that span may be older than the span being resolved.
  *
- * 1. Merge every `dsh.messages` map into one store keyed by ref.
- * 2. On a span with `dsh.resync: true`, adopt its full ordered ref list and drop accumulated state.
- * 3. On a delta span, append its `dsh.message_refs`, and the `dsh.output_refs` of the previous span.
- * 4. Verify the accumulated list against `dsh.context_root`; a mismatch marks the span `partial`.
+ * 1. Merge every `dsh.messages.entries` map into one store keyed by ref.
+ * 2. On a span with `dsh.resync.checkpoint: true`, adopt its full ordered ref list and drop accumulated state.
+ * 3. On a delta span, append its `dsh.refs.input.list`, and the `dsh.refs.output.list` of the previous span.
+ * 4. Verify the accumulated list against `dsh.context.root`; a mismatch marks the span `partial`.
  * 5. Dereference entries, nested `sections` included, depth-capped, cycles reported as unresolved.
  *
  * A consumer that starts mid-conversation, after the latest checkpoint with birth spans it
  * has not pooled, reports those entries `unresolved` until the pool covers them. That is the
- * honest partial report, not a break; the session-log surface pointers are the repair rung.
+ * honest partial report, not a break; the durable session log is the repair rung.
  *
  * @module
  */
@@ -76,9 +76,9 @@ function parseEntries(json: unknown, store: Map<string, unknown>): void {
 }
 
 function readRefs(span: ReadableSpanLike, hashLength: number): string[] {
-  const packed = span.attributes['dsh.message_refs_packed']
+  const packed = span.attributes['dsh.refs.input.packed']
   if (typeof packed === 'string' && packed.length > 0) return unpackRefs(packed, hashLength)
-  const refs = span.attributes['dsh.message_refs']
+  const refs = span.attributes['dsh.refs.input.list']
   if (Array.isArray(refs)) return refs.filter((ref): ref is string => typeof ref === 'string')
   return []
 }
@@ -138,9 +138,9 @@ function resolveEntry(entry: unknown, store: Map<string, unknown>, depth: number
 export function resolveMessages(spans: readonly ReadableSpanLike[]): ResolveReport {
   const ordered = [...spans].sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0))
   const store = new Map<string, unknown>()
-  for (const span of ordered) parseEntries(span.attributes['dsh.messages'], store)
+  for (const span of ordered) parseEntries(span.attributes['dsh.messages.entries'], store)
 
-  const hashLength = refHashLengthOf(ordered.find(span => typeof span.attributes['dsh.ref_algorithm'] === 'string')?.attributes['dsh.ref_algorithm'])
+  const hashLength = refHashLengthOf(ordered.find(span => typeof span.attributes['dsh.refs.algorithm'] === 'string')?.attributes['dsh.refs.algorithm'])
   const report: ResolveReport = {
     conversationId: ordered.find(span => typeof span.attributes['gen_ai.conversation.id'] === 'string')?.attributes['gen_ai.conversation.id'] as string | undefined,
     storeSize: store.size,
@@ -152,11 +152,11 @@ export function resolveMessages(spans: readonly ReadableSpanLike[]): ResolveRepo
   let history: string[] = []
   let previousOutputRefs: string[] = []
   for (const span of ordered) {
-    if (!('dsh.resync' in span.attributes)) continue
+    if (!('dsh.resync.checkpoint' in span.attributes)) continue
     const refs = readRefs(span, hashLength)
-    const resync = span.attributes['dsh.resync'] === true
-    const outputRefs = Array.isArray(span.attributes['dsh.output_refs'])
-      ? (span.attributes['dsh.output_refs'] as unknown[]).filter((ref): ref is string => typeof ref === 'string')
+    const resync = span.attributes['dsh.resync.checkpoint'] === true
+    const outputRefs = Array.isArray(span.attributes['dsh.refs.output.list'])
+      ? (span.attributes['dsh.refs.output.list'] as unknown[]).filter((ref): ref is string => typeof ref === 'string')
       : []
     if (resync) {
       history = [...refs]
@@ -175,7 +175,7 @@ export function resolveMessages(spans: readonly ReadableSpanLike[]): ResolveRepo
       return resolveEntry(entry, store, 4, new Set([ref]))
     })
 
-    const root = span.attributes['dsh.context_root']
+    const root = span.attributes['dsh.context.root']
     const verified = typeof root === 'string' && computeRoot(history, hashLength) === root
     const partial = messages.some(message => message.unresolved !== undefined) || (typeof root === 'string' && !verified)
     report.spans.push({
@@ -183,7 +183,7 @@ export function resolveMessages(spans: readonly ReadableSpanLike[]): ResolveRepo
       refs: [...history],
       messages,
       resync,
-      complete: span.attributes['dsh.messages_complete'] === true,
+      complete: span.attributes['dsh.messages.truncated'] !== true,
       partial,
       unresolved,
     })

@@ -100,37 +100,42 @@
 </script>
 
 <form class="flex-none grid gap-[15px]" onsubmit={(event) => { event.preventDefault(); onSave() }}>
-  <div class="grid gap-1.5" role="group">
-    <label class="text-[var(--muted-foreground)] text-[10px] tracking-[.08em] uppercase" for="provider">Provider route</label>
-    <input id="provider" class="input" type="text" bind:value={provider} placeholder="deepseek-official" />
-  </div>
+  <fieldset class="m-0 min-w-0 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--composer)] px-[10px] pt-[9px] pb-[10px]">
+    <legend class="px-[4px] text-[11px] font-[650] tracking-[.04em] text-[var(--foreground)]">Provider connection</legend>
+    <div class="grid gap-[10px]">
+      <div class="grid gap-1.5 min-w-0" role="group">
+        <label for="provider">Provider route</label>
+        <small class="text-[var(--muted-foreground)] text-[9px] leading-[1.4]">The DSH route name Helix registers at startup. Use a lowercase hyphenated name, such as deepseek-official.</small>
+        <input id="provider" class="input" type="text" bind:value={provider} placeholder="deepseek-official" />
+      </div>
 
-  {#if provider.trim() === 'deepseek-official'}
-    <p class="m-0 rounded-[var(--radius)] border border-[#645432] bg-[#201d17] px-[9px] py-2 text-[10px] leading-[1.45] text-[#e2cf9f]" role="status">The direct <code>deepseek-official</code> route uses DSH’s fixed adapter. Model reasoning formats here require an existing <code>llm-pi-ai</code> route; this route will not apply the format settings.</p>
-  {/if}
+      {#if provider.trim() === 'deepseek-official'}
+        <p class="m-0 rounded-[var(--radius)] border border-[#645432] bg-[#201d17] px-[9px] py-2 text-[10px] leading-[1.45] text-[#e2cf9f]" role="status">The direct <code>deepseek-official</code> route uses DSH’s fixed adapter. Model reasoning formats here require an existing <code>llm-pi-ai</code> route; this route will not apply the format settings.</p>
+      {/if}
 
-  <div class="grid gap-1.5" role="group">
-    <label class="text-[var(--muted-foreground)] text-[10px] tracking-[.08em] uppercase" for="base-url">API base URL</label>
-    <input id="base-url" class="input" type="url" bind:value={baseUrl} placeholder={provider === 'deepseek-official' ? 'https://api.deepseek.com/anthropic' : 'https://api.example.com/v1'} />
-    <small class="flex items-center gap-1 text-[var(--muted-foreground)] text-[10px] leading-[1.4]">Leave empty to use the provider default.</small>
-  </div>
+      <div class="grid gap-1.5 min-w-0" role="group">
+        <label for="base-url">API base URL</label>
+        <small class="text-[var(--muted-foreground)] text-[9px] leading-[1.4]">The provider endpoint, passed to the Harness as DEEPSEEK_BASE_URL. Leave empty to use the provider default.</small>
+        <input id="base-url" class="input" type="url" bind:value={baseUrl} placeholder={provider === 'deepseek-official' ? 'https://api.deepseek.com/anthropic' : 'https://api.example.com/v1'} />
+      </div>
 
-
-
-  <div class="grid gap-1.5" role="group">
-    <label class="text-[var(--muted-foreground)] text-[10px] tracking-[.08em] uppercase" for="api-key">API key</label>
-    <div class="flex min-w-0 items-center gap-[6px]">
-      <input id="api-key" class="input min-w-0 flex-1" type="password" bind:value={apiKey} oninput={() => { if (apiKey) clearApiKey = false }} placeholder={apiKeyConfigured ? 'Saved key — enter a new key to replace it' : 'Paste an API key'} autocomplete="off" />
-      <button class="btn flex-none h-[30px] w-[30px] p-0 text-[var(--muted-foreground)]" data-variant="ghost" data-size="icon" type="button" aria-label="Clear API key" title="Clear API key" onclick={clearStoredKey} disabled={!apiKeyConfigured && !apiKey}>
-        <Trash2 size={13} strokeWidth={1.8} />
-      </button>
+      <div class="grid gap-1.5 min-w-0" role="group">
+        <label for="api-key">API key</label>
+        <small class="text-[var(--muted-foreground)] text-[9px] leading-[1.4]">Stored in VS Code SecretStorage and passed to the Harness as DEEPSEEK_API_KEY. Never written to settings.json.</small>
+        <div class="flex min-w-0 items-center gap-[6px]">
+          <input id="api-key" class="input min-w-0 flex-1" type="password" bind:value={apiKey} oninput={() => { if (apiKey) clearApiKey = false }} placeholder={apiKeyConfigured ? 'Saved key — enter a new key to replace it' : 'Paste an API key'} autocomplete="off" />
+          <button class="btn flex-none h-[30px] w-[30px] p-0 text-[var(--muted-foreground)]" data-variant="ghost" data-size="icon" type="button" aria-label="Clear API key" title="Clear API key" onclick={clearStoredKey} disabled={!apiKeyConfigured && !apiKey}>
+            <Trash2 size={13} strokeWidth={1.8} />
+          </button>
+        </div>
+        <small class="flex items-center gap-1 text-[#aaa]! text-[10px] leading-[1.4]">
+          {#if clearApiKey}<Trash2 size={11} strokeWidth={1.8} /> The saved key will be removed when you save.
+          {:else if apiKeyConfigured}<Check size={11} strokeWidth={1.8} /> A key is currently saved.
+          {:else}No key saved yet.{/if}
+        </small>
+      </div>
     </div>
-    <small class="flex items-center gap-1 text-[#aaa]! text-[10px] leading-[1.4]">
-      {#if clearApiKey}<Trash2 size={11} strokeWidth={1.8} /> The saved key will be removed when you save.
-      {:else if apiKeyConfigured}<Check size={11} strokeWidth={1.8} /> A key is currently saved.
-      {:else}No key saved yet.{/if}
-    </small>
-  </div>
+  </fieldset>
 
   {#if skillPickerEnabled}
     <DecisionSettingsPanel bind:decisions bind:apiKey={decisionApiKey} bind:clearKey={clearDecisionApiKey} mainUrl={baseUrl} {provider} keyConfigured={decisionKeyConfigured} />

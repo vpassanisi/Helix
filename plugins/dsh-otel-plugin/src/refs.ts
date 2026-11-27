@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
  * @module
  */
 
-/** One published message, the value side of a `dsh.messages` map entry. */
+/** One published message, the value side of a `dsh.messages.entries` map entry. */
 export type RefEntry = {
   role: string
   content: unknown[]
@@ -23,7 +23,7 @@ export type RefEntry = {
   truncated?: boolean
 }
 
-/** Self-describing algorithm label emitted as `dsh.ref_algorithm`. */
+/** Self-describing algorithm label emitted as `dsh.refs.algorithm`. */
 export function refAlgorithm(hashLength: number): string {
   return `sha256-${hashLength}`
 }
@@ -36,7 +36,7 @@ export function computeRef(payload: string, hashLength: number): string {
 /**
  * Hash of an ordered ref list.
  *
- * `dsh.context_root` values let a consumer verify its accumulated history at every
+ * `dsh.context.root` values let a consumer verify its accumulated history at every
  * span and name the exact span where a dropped write broke the chain.
  */
 export function computeRoot(refs: readonly string[], hashLength = 12): string {
@@ -70,7 +70,6 @@ export function unpackRefs(packed: string, hashLength: number): string[] {
  */
 export class RefCache {
   private readonly entries = new WeakMap<object, { ref: string; payload: string }>()
-  private collisions = 0
   private readonly hashLength: number
 
   constructor(hashLength: number) {
@@ -86,20 +85,6 @@ export class RefCache {
     return ref
   }
 
-  /**
-   * Widen a ref that collided on a different payload.
-   *
-   * The suffix-free growth keeps refs hex-representable; a widened ref disables
-   * packing for the span that carries it, which the adapter marks explicitly.
-   */
-  recordCollision(ref: string): number {
-    this.collisions += 1
-    return Math.min(64, this.hashLength + 8 * this.collisions)
-  }
-
-  get collisionCount(): number {
-    return this.collisions
-  }
 }
 
 /**

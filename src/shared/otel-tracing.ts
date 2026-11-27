@@ -2,7 +2,7 @@ export type OtelTracingProtocol = 'http/protobuf' | 'grpc'
 export type OtelTracingAuthMethod = 'none' | 'bearer' | 'api-key'
 
 /** Shape of `gen_ai.input.messages` produced by the bundled tracing plugin. */
-export type OtelTracingInputMessagesMode = 'full' | 'refs' | 'objects' | 'checkpoint' | 'omit'
+export type OtelTracingInputMessagesMode = 'full' | 'refs'
 export type OtelTracingRefEncoding = 'base64url' | 'hex'
 
 /** Layer-2 resync trigger names. Structural checks and `sessionStart` are always on. */
@@ -54,7 +54,7 @@ export interface OtelTracingSettings {
   messageEntryMaxBytes: number
   watermarkMaxEntries: number
   captureSystemPromptSections: boolean
-  contextPointers: boolean
+  _DROP_: boolean
   exportGapResyncs: boolean
 }
 
@@ -86,7 +86,7 @@ export const DEFAULT_OTEL_TRACING_SETTINGS: OtelTracingSettings = {
   messageEntryMaxBytes: 8192,
   watermarkMaxEntries: 4096,
   captureSystemPromptSections: true,
-  contextPointers: true,
+  _DROP_: true,
   exportGapResyncs: true,
 }
 
@@ -111,7 +111,7 @@ export function isOtelTracingSettings(value: unknown): value is OtelTracingSetti
     validInteger(settings.messageEntryMaxBytes, 64, 65_536) &&
     validInteger(settings.watermarkMaxEntries, 64, 65_536) &&
     typeof settings.captureSystemPromptSections === 'boolean' &&
-    typeof settings.contextPointers === 'boolean' &&
+    typeof settings._DROP_ === 'boolean' &&
     typeof settings.exportGapResyncs === 'boolean'
 }
 
@@ -147,7 +147,7 @@ export function normalizeOtelTracingSettings(value: unknown): OtelTracingSetting
     messageEntryMaxBytes: validInteger(settings.messageEntryMaxBytes, 64, 65_536) ? settings.messageEntryMaxBytes : DEFAULT_OTEL_TRACING_SETTINGS.messageEntryMaxBytes,
     watermarkMaxEntries: validInteger(settings.watermarkMaxEntries, 64, 65_536) ? settings.watermarkMaxEntries : DEFAULT_OTEL_TRACING_SETTINGS.watermarkMaxEntries,
     captureSystemPromptSections: typeof settings.captureSystemPromptSections === 'boolean' ? settings.captureSystemPromptSections : DEFAULT_OTEL_TRACING_SETTINGS.captureSystemPromptSections,
-    contextPointers: typeof settings.contextPointers === 'boolean' ? settings.contextPointers : DEFAULT_OTEL_TRACING_SETTINGS.contextPointers,
+    _DROP_: typeof settings._DROP_ === 'boolean' ? settings._DROP_ : DEFAULT_OTEL_TRACING_SETTINGS._DROP_,
     exportGapResyncs: typeof settings.exportGapResyncs === 'boolean' ? settings.exportGapResyncs : DEFAULT_OTEL_TRACING_SETTINGS.exportGapResyncs,
   }
 }
@@ -183,7 +183,7 @@ export function persistedOtelTracingSettings(settings: OtelTracingSettings): Omi
     messageEntryMaxBytes: settings.messageEntryMaxBytes,
     watermarkMaxEntries: settings.watermarkMaxEntries,
     captureSystemPromptSections: settings.captureSystemPromptSections,
-    contextPointers: settings.contextPointers,
+    _DROP_: settings._DROP_,
     exportGapResyncs: settings.exportGapResyncs,
   }
 }
@@ -242,7 +242,7 @@ function validInteger(value: unknown, minimum: number, maximum: number): value i
 }
 
 function isInputMessagesMode(value: unknown): value is OtelTracingInputMessagesMode {
-  return value === 'full' || value === 'refs' || value === 'objects' || value === 'checkpoint' || value === 'omit'
+  return value === 'full' || value === 'refs'
 }
 
 function isRefEncoding(value: unknown): value is OtelTracingRefEncoding {

@@ -125,7 +125,6 @@ export async function buildRuntimeTracingConfig(secrets: vscode.SecretStorage): 
     messageEntryMaxBytes: tracing.messageEntryMaxBytes,
     watermarkMaxEntries: tracing.watermarkMaxEntries,
     captureSystemPromptSections: tracing.captureSystemPromptSections,
-    contextPointers: tracing.contextPointers,
     exportGapResyncs: tracing.exportGapResyncs,
   }
 }

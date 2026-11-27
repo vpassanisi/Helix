@@ -19,10 +19,10 @@ The OTEL source snapshot and its upstream revision are recorded in `dsh-otel-plu
 
 ## OTEL message content modes
 
-The bundled plugin is version 0.4.0. It ships two shapes for model input:
+The bundled plugin is version 0.5.1. It ships two shapes for model input:
 
 - `full` repeats the captured context on every span. This is the default, and the behaviour of earlier Helix builds.
-- The ref modes (`refs`, `objects`, `checkpoint`, `omit`) publish each message once per conversation under a content hash, at the span that first names it, and send the hash in its place. A resync span is a checkpoint: it marks the full context as the ordered ref list, without restating published payloads. One dropped span then costs a bounded run of spans to the next checkpoint, `dsh.context_root` marks the span where the break lands, an export gap rebirths entries born since the last checkpoint, and the watermark LRU rebirths entries evicted from `watermarkMaxEntries`.
+- The `refs` mode publishes each message once per conversation under a content hash, at the span that first names it, and sends the hash in its place. A resync span is a checkpoint: it marks the full context as the ordered ref list, without restating published payloads. One dropped span then costs a bounded run of spans to the next checkpoint, `dsh.context_root` marks the span where the break lands, an export gap rebirths entries born since the last checkpoint, and the watermark LRU rebirths entries evicted from `watermarkMaxEntries`.
 
 One user turn is one trace. The trace opens at `turn/start` and closes at `turn/end`. The trace carries every payload born during its turn, and a checkpoint names the whole context in refs: a trace rebuilds its own turn, and the full context of a span rebuilds from the pooled traces of the conversation, queried by `gen_ai.conversation.id`.
 

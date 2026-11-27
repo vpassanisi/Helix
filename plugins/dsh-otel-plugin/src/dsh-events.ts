@@ -98,7 +98,7 @@ export const NON_INPUT_EVENTS = new Set([
   'session-log-deepseek/delivery-accepted',
 ])
 
-/** `resyncOn` config name to the `dsh.resync_reason` value it enables. */
+/** `resyncOn` config name to the `dsh.resync.reason` value it enables. */
 export const TRIGGER_REASON: Record<string, ResyncReason> = {
   userMessage: 'user_message',
   promptSections: 'prompt_sections',

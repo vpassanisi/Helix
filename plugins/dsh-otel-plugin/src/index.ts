@@ -117,7 +117,7 @@ const plugin: Plugin.Object<TracingConfig> = {
       resource: resourceFromAttributes({ 'service.name': resolved.serviceName }),
       spanProcessors: processors,
     })
-    const tracer = provider.getTracer('dsh-otel-plugin', '0.3.0')
+    const tracer = provider.getTracer('dsh-otel-plugin', '0.5.1')
     const adapter = new TraceAdapter(tracer, resolved)
     reportGap = () => adapter.markExportGap()
     const logger = (ctx as Context & { logger?: (name: string) => Logger }).logger?.('dsh-otel-plugin')

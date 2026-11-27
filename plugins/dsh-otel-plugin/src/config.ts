@@ -8,9 +8,6 @@ const ProtocolSchema = Schema.union([
 const MessagesModeSchema = Schema.union([
   Schema.const('full'),
   Schema.const('refs'),
-  Schema.const('objects'),
-  Schema.const('checkpoint'),
-  Schema.const('omit'),
 ])
 
 const RefEncodingSchema = Schema.union([Schema.const('base64url'), Schema.const('hex')])
@@ -54,7 +51,11 @@ export const ConfigSchema = Schema.object({
   captureResponses: Schema.boolean().default(false),
   captureToolArguments: Schema.boolean().default(false),
   maxContentLength: Schema.natural().min(64).max(65_536).default(8_192),
-  /** Shape of `gen_ai.input.messages`. `full` reproduces the shipped behaviour exactly. */
+  /**
+   * Shape of the model input capture. `full` reproduces the shipped behaviour exactly: it
+   * repeats the captured context on every span. `refs` publishes each message once and
+   * leaves `gen_ai.input.messages` unset: `dsh.refs.input.*` carries the context.
+   */
   inputMessagesMode: MessagesModeSchema.default('full'),
   /**
    * Chat spans without a checkpoint before a span carries the full ordered ref list again.
@@ -82,14 +83,12 @@ export const ConfigSchema = Schema.object({
    */
   watermarkMaxEntries: Schema.natural().min(64).max(65_536).default(4_096),
   captureSystemPromptSections: Schema.boolean().default(true),
-  /** Emit session-log pointers (`dsh.surface_seq_*`) so a log-connected resolver can repair. */
-  contextPointers: Schema.boolean().default(true),
   exportGapResyncs: Schema.boolean().default(true),
 })
 
 export type TracingConfig = Schemastery.TypeT<typeof ConfigSchema>
 export type OtlpProtocol = 'http/protobuf' | 'grpc'
-export type InputMessagesMode = 'full' | 'refs' | 'objects' | 'checkpoint' | 'omit'
+export type InputMessagesMode = 'full' | 'refs'
 export type RefEncoding = 'base64url' | 'hex'
 export type EndpointConfig = Schemastery.TypeT<typeof EndpointSchema>
 export type EndpointInput = Partial<EndpointConfig>
@@ -121,7 +120,6 @@ export interface ResolvedConfig {
   messageEntryMaxBytes: number
   watermarkMaxEntries: number
   captureSystemPromptSections: boolean
-  contextPointers: boolean
   exportGapResyncs: boolean
 }
 
@@ -247,7 +245,6 @@ export function resolveConfig(config: TracingConfigInput, env: Environment = pro
     messageEntryMaxBytes,
     watermarkMaxEntries,
     captureSystemPromptSections: config.captureSystemPromptSections ?? true,
-    contextPointers: config.contextPointers ?? true,
     exportGapResyncs: config.exportGapResyncs ?? true,
   }
 }

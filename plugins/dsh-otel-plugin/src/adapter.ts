@@ -14,7 +14,6 @@ import {
   captureMessageEntries,
   captureSections,
   serializeEntryMap,
-  type CapturedMessage,
   type CapturedSection,
 } from './privacy.ts'
 import {
@@ -40,8 +39,6 @@ type Session = {
   header?: { parentSession?: SessionId; agentPreset?: string }
   requestHeader?: () => { config?: { provider?: string; model?: string } } | undefined
   deriveMessages?: () => Array<DerivedMessage>
-  /** Present on DSH builds that expose the surface projection; drives `dsh.surface_*` pointers. */
-  surface?: { nodes?: readonly number[]; contentGeneration?: number }
 }
 
 type DerivedMessage = {
@@ -131,15 +128,13 @@ type SessionState = {
   sectionRefs?: string[]
   /** Assembly text the root refs already describe, so a repeat assembly is cheap. */
   sectionSignature?: string
-  /** Section entries collected and carried to the next span's `dsh.messages` map. */
+  /** Section entries collected and carried to the next span's `dsh.messages.entries` map. */
   pendingEntries: Array<readonly [string, RefEntry, string]>
   resyncIndex: number
   resynced: boolean
   turnRootPending: boolean
   /** `stateKey` values that already published input, so retries publish once. */
   inputForStep: Set<string>
-  lastEventSeq?: number
-  inputSeqRange?: { start: number; end: number }
 }
 
 function stateKey(session: SessionId, turn: number, step: number): string {
@@ -150,7 +145,7 @@ function stateKey(session: SessionId, turn: number, step: number): string {
  * Keep the newest refs that fit a JSON string-array budget.
  *
  * Older content is already published on earlier spans of the conversation, so trimming
- * from the head costs a consumer the least, and `dsh.refs_truncated` says it happened.
+ * from the head costs a consumer the least, and `dsh.refs.input.truncated` says it happened.
  */
 function trimRefsTail(refs: readonly string[], limit: number): string[] {
   const quoted = refs.map(ref => JSON.stringify(ref))
@@ -437,7 +432,6 @@ export class TraceAdapter {
 
   /** Layer-2 trigger collection: mark the causes an enabled policy asked to see. */
   private noteEvent(state: SessionState, event: DurableEvent): void {
-    if (typeof event.seq === 'number') state.lastEventSeq = event.seq
     const reason = this.triggerFor(event)
     if (reason) state.dirty.add(reason)
   }
@@ -515,6 +509,8 @@ export class TraceAdapter {
           'gen_ai.conversation.id': state.session.id,
           'gen_ai.agent.id': state.session.id,
           'dsh.turn': turn,
+          // One label per trace: refs are hex, and the packed list is base64url by name.
+          'dsh.refs.encoding': this.config.refEncoding,
           ...(agentName ? { 'gen_ai.agent.name': agentName } : {}),
         },
         ...(parent ? { links: [{ context: parent }] } : {}),
@@ -528,11 +524,14 @@ export class TraceAdapter {
   }
 
   /**
-   * Publish the ordered prompt-section refs of this agent's assembly on the turn root.
+   * Publish the bytes of this agent's prompt-section assembly on the turn root.
    *
-   * The root also carries the bytes of sections the conversation has not published yet, so
-   * each section entry travels in the trace of its birth. Entries the byte cap drops stay
-   * unmarked, and the next span that names them publishes them.
+   * Sections carry no attribute of their own. A change rewrites the system message entry in
+   * history, that entry's ref moves, and the prefix check republishes the ordered history on
+   * the span that sees the new bytes, which is the same path any content change takes. The
+   * root carries the bytes of sections the conversation has not published yet, so each
+   * section entry travels in the trace of its birth. Entries the byte cap drops stay unmarked,
+   * and the next span that names them publishes them.
    */
   private publishSectionRefs(state: SessionState, root: Span): void {
     if (!this.config.captureSystemPromptSections || !this.config.capturePrompts) return
@@ -552,21 +551,21 @@ export class TraceAdapter {
         state.refsSinceCheckpoint.push(ref)
       }
     }
-    root.setAttribute('dsh.system_prompt_refs', refs)
-    root.setAttribute('dsh.system_prompt_root', computeRoot(refs, this.config.refHashLength))
-    root.setAttribute('dsh.ref_algorithm', refAlgorithm(this.config.refHashLength))
-    root.setAttribute('dsh.system_prompt_decomposed', this.verifyDecomposition(state, entries) ? true : false)
+    // No attribute names this list. The check above decides whether history names sections
+    // or one whole prompt, and a section change rewrites the system message entry, so the
+    // prefix check republishes the ordered history on the span that sees the new bytes.
+    this.verifyDecomposition(state, entries)
+    root.setAttribute('dsh.refs.algorithm', refAlgorithm(this.config.refHashLength))
     state.sectionRefs = refs
 
     if (published.length === 0) return
     const map = serializeEntryMap(published, this.config.maxContentLength)
     if (map.json === '{}') return
-    root.setAttribute('dsh.messages', map.json)
+    root.setAttribute('dsh.messages.entries', map.json)
     if (map.dropped > 0) {
-      root.setAttribute('dsh.entries_truncated', true)
+      root.setAttribute('dsh.messages.truncated', true)
       for (const ref of map.droppedRefs) state.watermark.unmark(ref)
     }
-    root.setAttribute('dsh.messages_complete', map.dropped === 0)
   }
 
   /**
@@ -745,7 +744,7 @@ export class TraceAdapter {
    *
    * A resync span carries the full ordered ref list; a delta span carries only refs and
    * entries the conversation watermark has not published; the span's own output rides the
-   * same map. `dsh.context_root` and `dsh.prev_context_root` let a consumer verify its
+   * same map. `dsh.context.root` and `dsh.context.prev_root` let a consumer verify its
    * accumulation at every span and name the exact span where a dropped write broke the chain.
    */
   private publishInputRefs(state: SessionState, chat: ChatSpan, data: Record<string, any>): void {
@@ -760,7 +759,6 @@ export class TraceAdapter {
     const entries: Array<readonly [string, RefEntry]> = []
     const newRefs: string[] = []
     const bornHere: string[] = []
-    const onSpan = new Set<string>()
     const exportGap = state.dirty.has('export_gap')
     if (exportGap) {
       // A span lost to an export gap may have carried these births on its map: the watermark
@@ -771,9 +769,9 @@ export class TraceAdapter {
     /**
      * Publish one entry.
      *
-     * `kind` decides whether the ref joins the delta list. `dsh.message_refs` is what a
+     * `kind` decides whether the ref joins the delta list. `dsh.refs.input.list` is what a
      * consumer appends to its history, so it carries input refs only: the span's own
-     * output travels in `dsh.output_refs`, and prompt-section bytes answer refs the
+     * output travels in `dsh.refs.output.list`, and prompt-section bytes answer refs the
      * turn root already carries.
      *
      * The watermark spans the conversation, so an entry publishes at its birth span and
@@ -784,7 +782,6 @@ export class TraceAdapter {
       if (isNew) bornHere.push(ref)
       if (isNew && kind === 'input') newRefs.push(ref)
       if (!isNew) return
-      onSpan.add(ref)
       entries.push([ref, entry])
     }
 
@@ -810,17 +807,15 @@ export class TraceAdapter {
     }
 
     const root = computeRoot(refs, config.refHashLength)
-    chat.span.setAttribute('dsh.ref_algorithm', refAlgorithm(config.refHashLength))
-    chat.span.setAttribute('dsh.ref_encoding', config.refEncoding)
-    chat.span.setAttribute('dsh.context_root', root)
-    if (state.lastContextRoot !== undefined) chat.span.setAttribute('dsh.prev_context_root', state.lastContextRoot)
-    if (outputRefs.length > 0) chat.span.setAttribute('dsh.output_refs', outputRefs)
-    if (state.lastToolRoot !== undefined) chat.span.setAttribute('dsh.tool_root', state.lastToolRoot)
-    this.noteSurfacePointers(state, chat.span)
+    chat.span.setAttribute('dsh.refs.algorithm', refAlgorithm(config.refHashLength))
+    chat.span.setAttribute('dsh.context.root', root)
+    if (state.lastContextRoot !== undefined) chat.span.setAttribute('dsh.context.prev_root', state.lastContextRoot)
+    if (outputRefs.length > 0) chat.span.setAttribute('dsh.refs.output.list', outputRefs)
+    if (state.lastToolRoot !== undefined) chat.span.setAttribute('dsh.tools.root', state.lastToolRoot)
 
     if (alreadyPublished) {
       // A retry at a settled step shares its input: the first span published refs and entries.
-      chat.span.setAttribute('dsh.resync', false)
+      chat.span.setAttribute('dsh.resync.checkpoint', false)
       state.inputForStep.add(stepKey)
       state.lastRefs = refs
       state.lastContextRoot = root
@@ -843,7 +838,6 @@ export class TraceAdapter {
     for (const reason of state.dirty) reasons.add(reason)
     state.dirty.clear()
     const resync = reasons.size > 0
-    let dropped = 0
 
     if (resync) {
       state.resynced = true
@@ -851,98 +845,45 @@ export class TraceAdapter {
       state.spansSinceResync = 0
       // This span's births are the next window an export gap can unmark.
       state.refsSinceCheckpoint = bornHere
-      chat.span.setAttribute('dsh.resync', true)
-      chat.span.setAttribute('dsh.resync_reason', [...reasons].join(','))
-      chat.span.setAttribute('dsh.resync_index', state.resyncIndex)
-      if (exportGap) chat.span.setAttribute('dsh.export_gap', true)
+      chat.span.setAttribute('dsh.resync.checkpoint', true)
+      chat.span.setAttribute('dsh.resync.reason', [...reasons].join(','))
+      chat.span.setAttribute('dsh.resync.index', state.resyncIndex)
+      if (exportGap) chat.span.setAttribute('dsh.resync.export_gap', true)
       const packed = config.refEncoding === 'base64url' ? packRefs(refs, config.refHashLength) : undefined
       if (packed !== undefined && packed.length <= config.maxContentLength) {
-        chat.span.setAttribute('dsh.message_refs_packed', packed)
+        chat.span.setAttribute('dsh.refs.input.packed', packed)
       } else {
-        if (packed === undefined) chat.span.setAttribute('dsh.ref_collision', state.refs.collisionCount > 0)
         const trimmed = trimRefsTail(refs, config.maxContentLength)
-        chat.span.setAttribute('dsh.message_refs', trimmed)
-        if (trimmed.length < refs.length) chat.span.setAttribute('dsh.refs_truncated', true)
+        chat.span.setAttribute('dsh.refs.input.list', trimmed)
+        if (trimmed.length < refs.length) chat.span.setAttribute('dsh.refs.input.truncated', true)
       }
     } else {
       state.spansSinceResync += 1
       for (const ref of bornHere) state.refsSinceCheckpoint.push(ref)
-      chat.span.setAttribute('dsh.resync', false)
-      if (newRefs.length > 0) chat.span.setAttribute('dsh.message_refs', newRefs)
+      chat.span.setAttribute('dsh.resync.checkpoint', false)
+      if (newRefs.length > 0) chat.span.setAttribute('dsh.refs.input.list', newRefs)
     }
 
     if (entries.length > 0) {
       const map = serializeEntryMap(entries, config.maxContentLength)
-      if (map.json !== '{}') chat.span.setAttribute('dsh.messages', map.json)
+      if (map.json !== '{}') chat.span.setAttribute('dsh.messages.entries', map.json)
       if (map.dropped > 0) {
-        dropped = map.dropped
-        chat.span.setAttribute('dsh.entries_truncated', true)
+        chat.span.setAttribute('dsh.messages.truncated', true)
         for (const ref of map.droppedRefs) state.watermark.unmark(ref)
       }
     }
 
-    // The flag speaks about one span: the span's map carries every entry the span published.
-    // Refs naming older content resolve from the conversation pool, and the span claims no
-    // more than it delivers.
-    chat.span.setAttribute(
-      'dsh.messages_complete',
-      dropped === 0 && entries.length === onSpan.size,
-    )
-    if (state.sectionRefs) chat.span.setAttribute('dsh.system_prompt_refs', state.sectionRefs)
-    this.applyGenAiInputMode(state, chat.span, config, captured, refs, resync, list)
+    // `dsh.messages.truncated` is the map's completeness flag: every entry this span
+    // published lands in the map, so a drop is the only way the map comes up short.
+    // Refs naming older content resolve from the conversation pool, and the span claims
+    // no more than it delivers.
+    // The refs mode writes no `gen_ai.input.messages`: `dsh.refs.input.*` and
+    // `dsh.messages.entries` carry the context, and only `full` repeats the prompt bytes.
 
     state.lastRefs = refs
     state.lastContextRoot = root
     this.createdChatSpans += 1
     if (this.deliveryCounter && this.deliveryCounter.exported < this.createdChatSpans) this.markExportGap()
-  }
-
-  /** Shape `gen_ai.input.messages` for the configured mode. */
-  private applyGenAiInputMode(
-    state: SessionState,
-    span: Span,
-    config: ResolvedConfig,
-    captured: CapturedMessage[],
-    refs: string[],
-    resync: boolean,
-    list: DerivedMessage[],
-  ): void {
-    switch (config.inputMessagesMode) {
-      case 'refs': {
-        // The trial shape: an ordered list of content refs. Not semconv-conformant by design.
-        span.setAttribute('gen_ai.input.messages', JSON.stringify(refs))
-        return
-      }
-      case 'objects': {
-        const objects = captured.map((message, index) => ({ role: message.entry.role, parts: [], ref: refs[index] }))
-        span.setAttribute('gen_ai.input.messages', JSON.stringify(objects))
-        return
-      }
-      case 'checkpoint': {
-        if (!resync) return
-        const full = capturedMessages(list, config)
-        if (full) span.setAttribute('gen_ai.input.messages', full)
-        return
-      }
-      case 'omit':
-        return
-      default:
-        return
-    }
-  }
-
-  /** Surface pointers: a log-connected resolver can rebuild and verify without any ref list. */
-  private noteSurfacePointers(state: SessionState, span: Span): void {
-    if (!this.config.contextPointers) return
-    const nodes = state.session.surface?.nodes
-    if (Array.isArray(nodes) && nodes.length > 0) {
-      span.setAttribute('dsh.surface_seq_start', nodes[0])
-      span.setAttribute('dsh.surface_seq_end', nodes[nodes.length - 1])
-    }
-    if (typeof state.session.surface?.contentGeneration === 'number') {
-      span.setAttribute('dsh.surface_generation', state.session.surface.contentGeneration)
-    }
-    if (typeof state.lastEventSeq === 'number') span.setAttribute('dsh.event_seq', state.lastEventSeq)
   }
 
   private createSettledChat(state: SessionState, event: DurableEvent): ChatSpan {

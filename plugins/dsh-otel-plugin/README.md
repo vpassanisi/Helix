@@ -45,14 +45,14 @@ endpoints:
 | `captureResponses` | `false` | Adds redacted model output messages to `gen_ai.output.messages`. |
 | `captureToolArguments` | `false` | Adds redacted arguments to `gen_ai.tool.call.arguments` and captured tool-call messages. |
 | `maxContentLength` | `8192` | Maximum serialized length for each captured content attribute. |
-| `inputMessagesMode` | `full` | Shape of `gen_ai.input.messages`: `full`, `refs`, `objects`, `checkpoint`, `omit`. See Message refs. |
-| `maxSpansBetweenResyncs` | `4` | Chat spans without a resync before the full ordered ref list is republished. `0` disables the watchdog. |
-| `resyncOn` | all triggers | Layer-2 resync triggers: `userMessage`, `promptSections`, `toolSet`, `route`, `compaction`, `feedback`, `splice`, `seed`, `surfaceReplace`, `runtimeContext`, `turnRoot`, `exportGap`, `unknownEvent`. |
+| `inputMessagesMode` | `full` | Model input shape: `full` repeats the captured context on every span, `refs` publishes each message once and leaves `gen_ai.input.messages` off. See Message refs. |
+| `maxSpansBetweenResyncs` | `16` | Chat spans without a checkpoint before a span carries the full ordered ref list again. Counted across the conversation, not per trace. `0` checkpoints only at session start. |
+| `resyncOn` | `exportGap`, `unknownEvent` | Layer-2 checkpoint triggers: `userMessage`, `promptSections`, `toolSet`, `route`, `compaction`, `feedback`, `splice`, `seed`, `surfaceReplace`, `runtimeContext`, `turnRoot`, `exportGap`, `unknownEvent`. The structural Layer-1 checks are always on; the full list restores a checkpoint at every turn. |
 | `refHashLength` | `12` | Hex characters of the truncated SHA-256 ref, 8 to 16. 12 is 48 bits. |
 | `refEncoding` | `base64url` | `base64url` packs a full list (8 characters per 48-bit ref); `hex` emits a queryable string array. |
 | `messageEntryMaxBytes` | `8192` | Per-entry cap applied before hashing, so a ref names exactly the published bytes. 64 to 65536. |
+| `watermarkMaxEntries` | `4096` | Conversation watermark bound. The least recently named entry evicts, and an evicted ref republishes at its next namer: the recovery window for payloads a backend has expired. 64 to 65536. |
 | `captureSystemPromptSections` | `true` | Publish per-section refs for the system prompt and for runtime-context snapshots. |
-| `contextPointers` | `true` | Emit `dsh.surface_seq_start`, `dsh.surface_seq_end`, `dsh.surface_generation` so a log-connected resolver can repair. |
 | `exportGapResyncs` | `true` | Force a resync after a counted export shortfall. |
 
 Header values are passed through as configured; the plugin does not store credentials or resolve them from environment variables. A host integration can read credentials from its secret store and populate `headers` when it builds runtime config. Avoid committing real credentials in a persistent profile patch.
@@ -67,12 +67,13 @@ One turn is one trace. The trace opens on `turn/start`, when the user sends a me
 closes on `turn/end`, when the agent gives the final response. A new user message opens a new
 trace. Subagents are separate sessions, so each has its own trace, linked to the parent root.
 
-A trace carries everything needed to reconstruct it. The publishing watermark resets at
-`turn/start`, so the trace re-publishes every entry it names, prompt sections included. The
-`invoke_agent` root names the prompt sections in `dsh.system_prompt_refs` and carries their
-entries in its own `dsh.messages` map. The first `chat` span of the trace is a resync: it
-publishes the full ordered ref list. A consumer needs no span, no store, and no log from an
-older trace.
+A trace reconstructs the turn it covers: every payload born during the turn, user message,
+tool results, and assistant outputs, rides its birth span. Content deduplication spans the
+conversation: the publishing watermark never resets per trace, so each entry publishes once,
+at its birth span, and prompt sections publish on the root of their first assembly. A new turn
+is not automatically a checkpoint; it appends its own refs. The full context of a span
+reconstructs from the pooled payloads of every trace in the conversation, and a checkpoint
+span marks the complete context explicitly as an ordered ref list. See Reconstruction.
 
 Spans use `invoke_agent` roots, `chat` children per model attempt, and `execute_tool` children correlated by tool call ID. `execute_tool` spans nest under the `invoke_agent` root, not under the `chat` span that requested the call, because the chat span closes when the model stream ends. Retries create separate chat spans. Child agent roots link to a known parent session span. Stream frames record first-token timing. Each destination has its own batch queue; a failed export to one endpoint does not interrupt DSH event handling or another endpoint's processor. Exporter and shutdown failures are contained.
 
@@ -80,9 +81,10 @@ Spans use `invoke_agent` roots, `chat` children per model attempt, and `execute_
 
 With `inputMessagesMode` set to anything but `full`, the plugin stops repeating the whole
 context on every model call. Each message becomes a short content hash, a span publishes
-only content the trace has not published before, and a **resync** span publishes the full
-ordered list so a consumer realigns. The system prompt decomposes into one ref per prompt
-section, and a runtime-context snapshot decomposes into its named sections.
+only content the conversation has not published before, and a **checkpoint** span (a
+resync) carries the full ordered ref list so a consumer verifies its accumulated order.
+The system prompt decomposes into one ref per prompt section, and a runtime-context
+snapshot decomposes into its named sections.
 
 ### Refs and attributes
 
@@ -92,61 +94,67 @@ content, not messages, so identical tool results and identical prompt sections s
 
 | Attribute | Type | Content |
 | --- | --- | --- |
-| `dsh.resync` | boolean | `true` when this span carries the authoritative full ordered list. |
-| `dsh.resync_reason` | string | Comma-separated causes: `session_start`, `watchdog`, `prefix_broken`, `user_message`, `prompt_sections`, `tool_set`, `route`, `compaction`, `feedback`, `splice`, `seed`, `surface_replace`, `runtime_context`, `turn_root`, `export_gap`, `unknown_event`. |
-| `dsh.resync_index` | number | Resync ordinal inside the trace, so a consumer can tell a missing resync from a late one. The counter restarts at each `turn/start`. |
-| `dsh.message_refs_packed` | string | Full ordered ref list, base64url over 6 raw bytes per ref. Resync spans only. |
-| `dsh.message_refs` | string array | New input refs on a delta span; the full list when `refEncoding: hex`. |
-| `dsh.output_refs` | string array | Ref of the assistant message this span produced, so outputs append with the same mechanics. |
-| `dsh.messages` | JSON string | `{ "<ref>": <entry> }` map of entries new to the trace watermark, on the turn root and on chat spans. A map cannot be an OTel attribute value, so it is a JSON string. |
-| `dsh.messages_complete` | boolean | `true` when every ref this span names resolves from this span alone: `true` on a turn root that carries its section entries, and on the first chat span of a trace. |
-| `dsh.context_root`, `dsh.prev_context_root` | string | Hash of the ordered ref list and its predecessor: an integrity check, a prefix cache key, and the consumer's drift detector. |
-| `dsh.system_prompt_refs`, `dsh.system_prompt_root` | string array, string | Ordered prompt-section refs and their hash, on the turn root span, whose `dsh.messages` map carries the section entries. Chat spans repeat the ref list. |
-| `dsh.system_prompt_decomposed` | boolean | `false` when the section join did not equal the system message in history, so the refs cover one whole prompt. |
-| `dsh.tool_root` | string | Hash over the visible tool schemas. |
-| `dsh.surface_seq_start`, `dsh.surface_seq_end`, `dsh.surface_generation`, `dsh.event_seq` | number | Pointers into the durable session log, the repair rung. |
-| `dsh.export_gap` | boolean | Set after a counted export shortfall; forces a resync. |
-| `dsh.ref_algorithm`, `dsh.ref_encoding` | string | `sha256-<len>` and `base64url` or `hex`, so refs are self-describing. |
-| `dsh.ref_collision`, `dsh.refs_truncated`, `dsh.entries_truncated` | boolean | Explicit markings for the rare widen, the trimmed list, and the trimmed map. |
+| `dsh.resync.checkpoint` | boolean | `true` when this span is a checkpoint: it carries the authoritative full ordered ref list. Checkpoints do not restate published payloads. |
+| `dsh.resync.reason` | string | Comma-separated causes: `session_start`, `watchdog`, `prefix_broken`, `user_message`, `prompt_sections`, `tool_set`, `route`, `compaction`, `feedback`, `splice`, `seed`, `surface_replace`, `runtime_context`, `turn_root`, `export_gap`, `unknown_event`. |
+| `dsh.resync.index` | number | Checkpoint ordinal inside the conversation, so a consumer can tell a missing checkpoint from a late one. The counter does not reset per trace. |
+| `dsh.refs.input.packed` | string | Full ordered ref list, base64url over 6 raw bytes per ref. Checkpoint spans only. |
+| `dsh.refs.input.list` | string array | Input refs new to the conversation, on a delta span; the full list when `refEncoding: hex`. |
+| `dsh.refs.output.list` | string array | Ref of the assistant message this span produced, so outputs append with the same mechanics. |
+| `dsh.messages.entries` | JSON string | `{ "<ref>": <entry> }` map of entries new to the conversation watermark: payloads born on this span, and prompt-section entries born on a turn root. A map cannot be an OTel attribute value, so it is a JSON string. Prompt sections carry no attribute of their own: each publishes once under its own ref, and a section change rewrites the system message entry in history, so the prefix check republishes the ordered list on the span that sees the new bytes. |
+| `dsh.context.root`, `dsh.context.prev_root` | string | Hash of the ordered ref list and its predecessor: an integrity check, a prefix cache key, and the consumer's drift detector. The chain spans the conversation, across trace boundaries. |
+| `dsh.tools.root` | string | Hash over the visible tool schemas. |
+| `dsh.resync.export_gap` | boolean | Set after a counted export shortfall; forces a checkpoint, and entries born since the last checkpoint rebirth on it. |
+| `dsh.refs.algorithm`, `dsh.refs.encoding` | string | `sha256-<len>` on every span that publishes refs, and `base64url` or `hex` on the turn root, so refs are self-describing. |
+| `dsh.refs.input.truncated`, `dsh.messages.truncated` | boolean | Explicit markings for the trimmed ref list and the trimmed map. `dsh.messages.truncated` is the map's completeness flag: a span's map carries every entry the span published, so the flag's absence means the map is complete. Refs naming older content resolve from the conversation pool, and the span claims no more than it delivers. |
 
 Prompt-section entries carry `name`; a snapshot entry nests section refs, and the resolver
 rejoins them with blank lines, exactly as DSH renders them.
 
 ### Resync triggers
 
-Two layers. Layer 1 is structural and always on, so the guarantee never depends on knowing an
+Two layers. Layer 1 is structural and always on, so the chain never depends on knowing an
 event name:
 
 - `prefix_broken`: the previous span's ordered ref list must be a prefix of this span's list.
-  A rewrite, prune, splice, seed, rewind, or reorder breaks the prefix.
+  A rewrite, prune, splice, seed, rewind, or reorder breaks the prefix, and the checkpoint
+  lands on the span that detects it.
 - `prompt_sections` and `tool_set`: the section-root and tool-root hashes change.
 
-Layer 2 subscribes to events so a resync lands on the earliest possible span: a user message,
+Layer 2 subscribes to events so a checkpoint lands on the earliest possible span. The default
+keeps only the repairs Layer 1 cannot make alone: `exportGap`, where a counted export shortfall
+forces a checkpoint and rebirths entries born since the last one, and `unknownEvent`, a
+conservative checkpoint while the event catalog is behind. The full trigger list is the escape
+hatch: enabling `userMessage` and the rest restores a checkpoint at every turn and the
+self-contained-per-trace bytes. Layer-2 names otherwise cover a user message,
 `system/message`, `developer/message` tool-registry blocks, compaction, feedback, inbox splice,
 `session/end-seed`, `image/offload`, `request/header`, `request/context`, model and preset
 selection, working directory, sandbox mode, approval policy, permission preset, plan mode,
 goal and todo writes, and subagent catalog changes. An event type outside the DSH catalog, and
-any `plugin:` record, triggers a resync. A `system-prompt/change` on the Cordis context marks
-every session dirty, so a section registration resyncs on the next span.
+any `plugin:` record, marks the session dirty. A `system-prompt/change` on the Cordis context
+marks every session dirty, so a section registration checkpoints on the next span.
 
 ### Reconstruction
 
 `resolveMessages(spans)` in `src/resolve.ts` is the normative contract, mirrored by the Go
-ingest. Feed it the spans of one trace. Rules, in span order per `gen_ai.conversation.id`:
+ingest. Feed it the spans of one conversation, across traces, queried by
+`gen_ai.conversation.id`. Rules, in span order:
 
-1. Merge every `dsh.messages` map into one ref-keyed store.
-2. On a `dsh.resync: true` span, adopt its full ordered list and discard accumulated state.
-3. On a delta span, append its `dsh.message_refs` and the `dsh.output_refs` of the previous span.
-4. Verify the accumulated list against `dsh.context_root`; a mismatch marks the span `partial`.
+1. Merge every `dsh.messages.entries` map into one ref-keyed store.
+2. On a `dsh.resync.checkpoint: true` span, adopt its full ordered list and discard accumulated state.
+3. On a delta span, append its `dsh.refs.input.list` and the `dsh.refs.output.list` of the previous span.
+4. Verify the accumulated list against `dsh.context.root`; a mismatch marks the span `partial`.
 5. Dereference entries and nested `sections`; report a missing entry as `{ "unresolved": "<ref>" }`.
 
-Repair ladder, cheapest first: the span's own map, the nearest resync span, any span of the
-same trace, the session-log pointer. A trace carries every entry it names, so the ladder never
-has to leave the trace.
+Repair ladder, cheapest first: the birth span in the pooled conversation, the rebirth of an
+evicted entry at the next span that names it (the watermark LRU window), the session-log
+pointer. A consumer that starts mid-conversation, with birth spans it has not pooled, reports
+those entries `unresolved` until the pool covers them; that is the honest `partial`, not a
+break. A single trace resolves the content born in its own turn; the context of that turn
+resolves from the conversation.
 
 ### Measured cost
 
-Measured on 8 real session logs, 3,346 chat spans, 78 turns, 6,654 unique messages, with the
+Measured on 8 real session logs, 3,363 chat spans, 80 turns, with the
 plugin's own mapper, redaction, and caps. `DSH_OTEL_MEASURE_SESSIONS=1 npm test` re-derives
 this table from `~/.dsh/sessions`.
 
@@ -154,7 +162,8 @@ this table from `~/.dsh/sessions`.
 | --- | --- | --- | --- | --- |
 | Lossless full context, uncapped | 503 KB | 1,693 MB | +6,030% | 1 span |
 | Baseline: full context capped at 8192 (the shipped default) | 8,192 | 27.55 MB | — | 1 span, over 98% of every capture destroyed |
-| Refs, cadence 4 inside one trace per turn (the shipped ref default) | 3,425 | 11.52 MB | −58.2% | ≤4 spans, and detected |
+| Refs, per-trace watermark, cadence 4 (the v0.3.0 ref default) | 3,425 | 11.52 MB | −58.2% | ≤4 spans, and detected |
+| Refs, conversation watermark, checkpoint cadence 16 (the shipped ref default) | 2,834 | 9.53 MB | −65.4% | ≤16 spans to the next checkpoint; deltas rebirth on export gap, evicted entries rebirth at the LRU window |
 | Refs, full list on every span of the trace | 5,210 | 17.52 MB | −36.4% | 1 span, lossless per entry |
 
 Measured on 8 session logs, 3,363 chat spans, 80 turns.
@@ -162,30 +171,32 @@ Measured on 8 session logs, 3,363 chat spans, 80 turns.
 Two facts the table fixes in place.
 
 A dropped span is unrecoverable in every scheme. No span in the corpus is content-free, so each
-span is the only carrier of its own assistant message and tool results. Resync points do not
+span is the only carrier of its own assistant message and tool results. Checkpoints do not
 save the dropped span; they bound how far the loss travels and make the break visible:
-`dsh.context_root` mismatches mark the exact span `partial`, and the damage is one contiguous
-run that ends at the next resync.
+`dsh.context.root` mismatches mark the exact span `partial`, the damage is one contiguous
+run that ends at the next checkpoint, and an export gap rebirths the entries born since the
+last checkpoint.
 
-Trace scope costs a turn the entries it names. A long conversation re-publishes its history at
-the start of each turn, which is the price of a trace that resolves alone. The saving against
-the capped baseline survives because a trace publishes each entry once, not once per span.
+The conversation watermark pays payload bytes once. A long conversation publishes its history
+at the spans that created it, and a checkpoint marks the full context in refs alone. A trace
+resolves its own turn; the context of a turn resolves from the pooled conversation, which is
+the trade against the self-contained-per-trace shape v0.3.0 shipped.
 
 Prompt sections are where the redundancy concentrates: ~9.8 KB per prompt, 24 sections, median
 272 characters, 38 unique sections across all 8 sessions, and 19 KB of runtime-context
-snapshots of which about 1 KB is unique. Each trace publishes them once, on its own root.
+snapshots of which about 1 KB is unique. The conversation publishes them once, at the root of
+the first assembly that names them.
 
 ### `gen_ai.input.messages` with refs
 
-`inputMessagesMode: 'refs'` puts the ordered ref list in `gen_ai.input.messages`. Upstream types
-the attribute `any` and requires an AnyValue conforming to `model/gen-ai/gen-ai-input-messages.json`,
-whose `ChatMessage` requires `role` and `parts` with `additionalProperties: true`. A list of bare
-hashes therefore violates conformance, not the wire: the OTel JS SDK validates nothing and OTLP
-`AnyValue` carries string arrays. Consumers that JSON-schema-check gen_ai attributes show an empty
-prompt; they do not drop spans. `gen_ai.input.messages_ref` already means an absolute URI to
-external storage upstream, so a hash ref there is a DSH-local convention. `inputMessagesMode:
-'objects'` keeps the same refs in schema-valid form as `{ "role": "user", "parts": [], "ref": "<ref>" }`.
-The vendor views will not render a prompt in these modes; a resolver will.
+The refs mode writes no `gen_ai.input.messages`: it repeats nothing. `dsh.refs.input.list`,
+`dsh.refs.input.packed`, and `dsh.messages.entries` carry the context, and a ref resolver
+rebuilds the prompt from the conversation pool. Upstream types the attribute `any` and requires
+an AnyValue conforming to `model/gen-ai/gen-ai-input-messages.json`, whose `ChatMessage` requires
+`role` and `parts`, so a list of bare hashes in that attribute violates conformance. The refs
+mode avoids the question: it leaves the attribute off. `gen_ai.input.messages_ref` already means
+an absolute URI to external storage upstream, so a hash ref there is a DSH-local convention.
+Vendor views show an empty prompt in the refs mode; a resolver rebuilds it.
 
 ### Refs are not redaction
 

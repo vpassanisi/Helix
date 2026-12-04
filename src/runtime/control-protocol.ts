@@ -4,9 +4,6 @@ import type { CommandCatalog, CommandResult } from '../shared/commands.js'
 export const CONTROL_PROTOCOL_VERSION = 1
 
 export type ControlRequestMethod =
-  | 'skills.catalog'
-  | 'skills.stage'
-  | 'skills.clear'
   | 'modelInstructions.stage'
   | 'modelInstructions.clear'
   | 'turn.cancel'
@@ -24,9 +21,6 @@ export type ControlRequestMethod =
   | 'question.answer'
 
 export const CONTROL_CAPABILITIES = [
-  'skills.catalog',
-  'skills.stage',
-  'skills.clear',
   'modelInstructions.stage',
   'modelInstructions.clear',
   'turn.cancel',
@@ -92,7 +86,7 @@ export interface ControlEventEnvelope {
   type: 'event'
   eventId: string
   sessionId: string
-  method: 'approval.request' | 'approval.resolved' | 'question.request' | 'question.resolved' | 'assistant.stream' | 'tool.presentation' | 'request.previewCaptured' | 'provider.requestCaptured' | 'skills.changed' | 'commands.changed'
+  method: 'approval.request' | 'approval.resolved' | 'question.request' | 'question.resolved' | 'assistant.stream' | 'tool.presentation' | 'request.previewCaptured' | 'provider.requestCaptured' | 'commands.changed'
   params: Record<string, unknown>
 }
 

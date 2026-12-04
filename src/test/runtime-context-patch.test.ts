@@ -9,6 +9,7 @@ import {
   type ContextPatch,
 } from '../runtime/runtime-context-patch.js'
 import type { ControlBroker } from '../runtime/control-bridge.js'
+import { HELIX_PERSISTENCE_PLUGIN_ID } from '../runtime/persistence-patch.js'
 import type { RuntimeOptions } from '../runtime/types.js'
 
 function options(overrides: Partial<RuntimeOptions> = {}): RuntimeOptions {
@@ -112,8 +113,19 @@ test('disabled tool bundles arrive as plugin config switches, not disable rows',
 
 test('an isolated session store root is patched for short-lived runtimes', () => {
   const text = buildRuntimePatchLines(options({ sessionStorageRoot: '/tmp/sessions-1' })).join('\n')
-  assert.match(text, /- id: sessions/)
-  assert.match(text, /root: "\/tmp\/sessions-1"/)
+  assert.match(text, /- id: session-persistence-jsonl\n  config:\n    root: "\/tmp\/sessions-1"/)
+})
+
+test('Helix\'s session backend replaces the shipped one and names no store root', () => {
+  const text = buildRuntimePatchLines(options({
+    sessionStorageRoot: '/tmp/sessions-1',
+    plugins: [{ id: HELIX_PERSISTENCE_PLUGIN_ID, modulePath: '/abs/persistence.mjs', config: { tracing: { enabled: true } } }],
+  })).join('\n')
+  assert.match(text, /- id: session-persistence-jsonl\n  disabled: true/)
+  assert.match(text, /id: "helix-phoenix-persistence"/)
+  assert.ok(!text.includes('sessionStoreRoot'), 'the memory store is given no root to write into')
+  assert.match(text, /"workspaceCwd": "\/workspace\/project"/)
+  assert.ok(!text.includes('- id: sessions\n'), 'the launch never patches an entry the SDK profile does not declare')
 })
 
 test('user plugins and MCP servers are appended to the patch', () => {

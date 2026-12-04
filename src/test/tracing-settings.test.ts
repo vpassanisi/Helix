@@ -202,7 +202,6 @@ test('buildRuntimeTracingConfig resolves credentials and drops empty endpoints',
     captureResponses: true,
     captureToolArguments: true,
     maxContentLength: 2048,
-    inputMessagesMode: 'refs',
     maxSpansBetweenResyncs: 6,
     resyncOn: ['userMessage', 'route'],
     refHashLength: 14,
@@ -260,7 +259,7 @@ test('a settings block without message refs gets the plugin defaults', async () 
   })
 
   const config = await buildRuntimeTracingConfig(secretStore().api as never)
-  assert.equal(config.inputMessagesMode, 'full', 'an old settings block keeps the shipped behaviour')
+  assert.equal(config.inputMessagesMode, 'refs', 'content travels by reference whatever the stored settings say: a past conversation is only readable that way')
   assert.deepEqual(config.resyncOn, ['exportGap', 'unknownEvent'], 'an unset trigger list gets the checkpoint defaults')
   assert.equal(config.refEncoding, 'base64url')
   assert.equal(config.watermarkMaxEntries, 4096)
@@ -290,8 +289,8 @@ test('buildSidebarTracingSettings reports configured credentials without values'
 
 test('validateTracingMessageRefs keeps the ref settings resolvable', () => {
   validateTracingMessageRefs(settings())
-  validateTracingMessageRefs(settings({ enabled: true, endpoints: [endpoint()], inputMessagesMode: 'refs' }))
-  validateTracingMessageRefs(settings({ inputMessagesMode: 'refs', resyncOn: [], maxSpansBetweenResyncs: 0 }))
+  validateTracingMessageRefs(settings({ enabled: true, endpoints: [endpoint()] }))
+  validateTracingMessageRefs(settings({ resyncOn: [], maxSpansBetweenResyncs: 0 }))
 
   assert.throws(() => validateTracingMessageRefs(settings({ maxSpansBetweenResyncs: 100_001 })), /Resync cadence/)
   assert.throws(() => validateTracingMessageRefs(settings({ refHashLength: 7 })), /Ref hash length/)

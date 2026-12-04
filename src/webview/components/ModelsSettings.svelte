@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { Check, ChevronDown, LoaderCircle, RefreshCw, Server, Trash2 } from '@lucide/svelte'
+  import { ChevronDown, LoaderCircle, RefreshCw, Server, Trash2 } from '@lucide/svelte'
   import { DSH_REASONING_FORMATS, DSH_REASONING_LEVELS, isBinaryReasoningFormat, updateReasoningEffortSelection, type ReasoningFormat } from '../../runtime/model-catalog.js'
   import type { ModelEditorDraft, SidebarDiscoveredModel, SidebarModel } from '../types.js'
 
@@ -12,15 +12,16 @@
     modelCatalogLoading: boolean
     modelCatalogSaving: boolean
     modelCatalogError: string
+    /** True when the drafts differ from the saved catalog. */
+    dirty: boolean
     modelOptionLabel: (option: SidebarModel) => string
     onAddModel: (id: string) => void
     onRefreshModels: () => void
-    onSaveModels: () => void
     onStatus: (text: string, tone: 'success' | 'warning' | '') => void
   }
 
   let { modelDrafts = $bindable(), discoveredModels, modelsLoading, modelsError, modelCatalogLoading,
-    modelCatalogSaving, modelCatalogError, modelOptionLabel, onAddModel, onRefreshModels, onSaveModels, onStatus }: Props = $props()
+    modelCatalogSaving, modelCatalogError, dirty, modelOptionLabel, onAddModel, onRefreshModels, onStatus }: Props = $props()
   let root = $state<HTMLDivElement>()
   let modelSourcePickerElement = $state<HTMLDivElement & { clear?: () => void; refresh?: () => void }>()
   const reasoningFormatOptions: ReasoningFormat[] = ['auto', ...DSH_REASONING_FORMATS]
@@ -318,10 +319,8 @@
       </div>
     {/if}
 
-    <div class="mt-[10px] flex items-center justify-between gap-[8px] [@media(max-width:360px)]:flex-col [@media(max-width:360px)]:items-start">
-      <button class="btn inline-flex items-center gap-[6px] border-0 bg-[var(--primary)] font-[650]! text-[var(--primary-foreground)]!" type="button" onclick={onSaveModels} disabled={editsDisabled}>
-        {#if modelCatalogSaving}<LoaderCircle class="animate-spin motion-reduce:animate-none" size={13} strokeWidth={1.8} /> Saving…{:else}Save models <Check size={13} strokeWidth={1.8} />{/if}
-      </button>
-    </div>
+    {#if dirty && !modelCatalogSaving}
+      <p class="mt-[10px] m-0 text-[10px] leading-[1.4] text-[var(--muted-foreground)]" role="status">Unsaved changes. Save models to write them to this profile.</p>
+    {/if}
   </section>
 </div>

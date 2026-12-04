@@ -1,4 +1,3 @@
-import type { SkillTurnSelection } from '../shared/skills.js'
 import { randomUUID } from 'node:crypto'
 import type { ChangeTracker } from '../runtime/change-tracker.js'
 import { ControlBridgeError, type ControlEvent } from '../runtime/control-bridge.js'
@@ -137,11 +136,46 @@ export class SessionController {
 
   async newSession(): Promise<void> {
     const previousSessionId = this.activeSessionId
+    await this.retireSession(previousSessionId)
+    this.activeSessionId = randomUUID()
+    this.activeReasoningEffort = undefined
+    this.registerSessionRoute(this.activeSessionId)
+    this.options.onStateChanged(true)
+  }
+
+  /**
+   * Make one past conversation the chat shows, under the id it already has.
+   *
+   * The caller fills the transcript: the route moves, the chat resets, and the id
+   * Phoenix knows the conversation by becomes the active one, so the turns that
+   * follow are traced onto that conversation.
+   *
+   * The runtime is then asked to open that id, and this is what carries the
+   * history into the Agent. A prompt alone does not: the runtime mints a session
+   * on a first prompt from an empty seed, so a conversation whose turns are on
+   * screen would answer as a chat that had never happened. Only a resume reads
+   * the stored log into the Agent. A runtime that is not running yet resumes
+   * routed ids when it starts, so this is the door for a runtime already running.
+   */
+  async loadSession(sessionId: string): Promise<void> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) {
+      this.options.onError(new Error(`A loaded conversation needs a session id, got "${sessionId}".`))
+      return
+    }
+    await this.retireSession(this.activeSessionId)
+    this.activeSessionId = sessionId as typeof this.activeSessionId
+    this.activeReasoningEffort = undefined
+    this.registerSessionRoute(this.activeSessionId)
+    await this.options.runtime.resumeSession(this.activeSessionId)
+    this.options.onStateChanged(true)
+  }
+
+  /** Close what the chat showed, so the conversation that follows starts clean. */
+  private async retireSession(previousSessionId: string): Promise<void> {
     ++this.promptGeneration
     this.completionWaits.delete(previousSessionId)
 
     try {
-      await this.options.runtime.clearSkills?.(previousSessionId).catch(() => undefined)
       await this.options.runtime.cancelTurn(previousSessionId)
     } catch (error) {
       if (!isInactiveRuntimeError(error)) this.options.onError(error)
@@ -152,14 +186,9 @@ export class SessionController {
     this.options.changeTracker.finish(previousSessionId)
     this.disposeRoute()
     this.sessionHierarchy.clear()
-
-    this.activeSessionId = randomUUID()
-    this.activeReasoningEffort = undefined
-    this.registerSessionRoute(this.activeSessionId)
-    this.options.onStateChanged(true)
   }
 
-  async submit(prompt: string, includeSelection: boolean, reasoningEffortSelection: string | null = null, browserContext: readonly BrowserElementContext[] = [], maxBrowserCharacters = 32_000, skills?: SkillTurnSelection): Promise<boolean> {
+  async submit(prompt: string, includeSelection: boolean, reasoningEffortSelection: string | null = null, browserContext: readonly BrowserElementContext[] = [], maxBrowserCharacters = 32_000): Promise<boolean> {
     if (this.pendingQuestions.size > 0) return false
     const generation = ++this.promptGeneration
     const sessionId = this.activeSessionId
@@ -180,11 +209,6 @@ export class SessionController {
         await this.options.runtime.start(await this.options.getRuntimeOptions())
       }
       if (!this.isCurrent(generation, sessionId)) return false
-      if (skills) await this.options.runtime.stageSkills(sessionId, skills)
-      if (!this.isCurrent(generation, sessionId)) {
-        if (skills) await this.options.runtime.clearSkills(sessionId).catch(() => undefined)
-        return false
-      }
       // The model card's own instructions, staged for this session only.
       const modelInstructions = (await this.options.getModelInstructions(modelId)) ?? null
       await this.options.runtime.stageModelInstructions?.(sessionId, modelInstructions)?.catch(() => undefined)
@@ -201,7 +225,6 @@ export class SessionController {
       return true
     } catch (error) {
       if (!promptAccepted) releaseCompletionWait()
-      if (skills) await this.options.runtime.clearSkills(sessionId).catch(() => undefined)
       this.options.changeTracker.finish(sessionId)
       if (this.isCurrent(generation, sessionId)) this.options.onError(error)
       return false
@@ -214,7 +237,6 @@ export class SessionController {
     ++this.promptGeneration
     this.options.changeTracker.finish(this.activeSessionId)
     try {
-      await this.options.runtime.clearSkills?.(this.activeSessionId).catch(() => undefined)
       await this.options.runtime.cancelTurn(this.activeSessionId)
     } catch (error) {
       this.options.onError(error)
@@ -326,7 +348,6 @@ export class SessionController {
     if (this.pendingQuestions.size) await this.cancelTurn()
     ++this.promptGeneration
     await this.rejectPendingApprovals()
-    await this.options.runtime.clearSkills?.(this.activeSessionId).catch(() => undefined)
     this.options.changeTracker.finish(this.activeSessionId)
     this.disposeRoute()
     this.sessionHierarchy.clear()

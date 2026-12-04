@@ -293,13 +293,6 @@ export class ChatTranscript {
     this.messages = this.messages.filter((entry) => entry.id !== id)
   }
 
-  /** User and assistant turns, in order, for the skill routing draft. */
-  chatTurns(): Array<{ role: 'user' | 'assistant'; text: string }> {
-    return this.messages
-      .filter((entry) => entry.role === 'user' || entry.role === 'assistant')
-      .map((entry) => ({ role: entry.role as 'user' | 'assistant', text: entry.text }))
-  }
-
   reset(): void {
     this.finishThinking()
     this.compactionHistory.reset()

@@ -37,10 +37,6 @@ export class SessionState {
   readonly streamedStepTracker = new StreamedStepTracker()
   readonly liveToolCallTracker = new LiveToolCallTracker()
 
-  get skillPickerEnabled(): boolean {
-    return this.settings?.skillPickerEnabled === true
-  }
-
   get hasPendingSubmission(): boolean {
     return this.pendingSubmission !== undefined
   }

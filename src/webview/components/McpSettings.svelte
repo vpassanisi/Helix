@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { Check, LoaderCircle, Plus, Server, Trash2, X } from '@lucide/svelte'
+  import { Plus, Server, Trash2, X } from '@lucide/svelte'
   import type { McpServerDraft } from '../types.js'
 
   interface Props {
     mcpServers: McpServerDraft[]
     mcpSaving: boolean
     settingsRestarting: boolean
+    /** True when the drafts differ from the saved servers. */
+    dirty: boolean
     onSave: () => void
   }
 
-  let { mcpServers = $bindable(), mcpSaving, settingsRestarting, onSave }: Props = $props()
+  let { mcpServers = $bindable(), mcpSaving, settingsRestarting, dirty, onSave }: Props = $props()
   const applying = $derived(mcpSaving || settingsRestarting)
   const environmentInputClass = 'input min-w-0 h-[26px] px-[7px] py-0 text-[10px]! [font-family:var(--vscode-editor-font-family,monospace)]!'
 
@@ -45,7 +47,7 @@
       <div>
         <p class="mt-[3px]! text-[10px] leading-[1.4] text-[var(--muted-foreground)]">Attach local Docker or HTTP tool servers to the DSH runtime. A disabled server stays saved and does not start.</p>
       </div>
-      <button class="btn inline-flex h-[27px] flex-none items-center gap-[5px] px-[8px] py-0 text-[10px]! [@media(max-width:360px)]:self-start" data-variant="outline" type="button" onclick={addMcpServer}>
+      <button class="btn inline-flex h-[27px] flex-none items-center gap-[5px] px-[8px] py-0 text-[10px]! [@media(max-width:360px)]:self-start" data-variant="outline" type="button" onclick={addMcpServer} disabled={applying}>
         <Plus size={13} strokeWidth={1.8} /> Add server
       </button>
     </div>
@@ -64,7 +66,7 @@
               <span class="inline-flex flex-none items-center gap-[7px]">
                 <label for={`mcp-enabled-${serverIndex}`} class="text-[10px] font-normal text-[var(--muted-foreground)]" title="Run this server when the DSH runtime starts.">{server.enabled ? 'Enabled' : 'Disabled'}</label>
                 <input id={`mcp-enabled-${serverIndex}`} class="input h-[14px] w-[24px] min-w-0 flex-none p-0" type="checkbox" role="switch" data-size="sm" bind:checked={server.enabled} />
-                <button class="btn h-[24px] w-[24px] p-0 text-[var(--muted-foreground)]!" data-variant="ghost" data-size="icon" type="button" aria-label={`Remove ${server.serverName || 'MCP server'}`} title="Remove MCP server" onclick={() => removeMcpServer(serverIndex)}>
+                <button class="btn h-[24px] w-[24px] p-0 text-[var(--muted-foreground)]!" data-variant="ghost" data-size="icon" type="button" aria-label={`Remove ${server.serverName || 'MCP server'}`} title="Remove MCP server" onclick={() => removeMcpServer(serverIndex)} disabled={applying}>
                   <Trash2 size={13} strokeWidth={1.8} />
                 </button>
               </span>
@@ -136,10 +138,4 @@
       </div>
     {/if}
   </section>
-  <div class="mt-[2px] flex items-center justify-end gap-[8px]">
-    <span></span>
-    <button class="btn inline-flex items-center gap-[6px] border-0 bg-[var(--primary)] font-[650]! text-[var(--primary-foreground)]!" type="button" onclick={onSave} disabled={applying}>
-      {#if applying}<LoaderCircle class="animate-spin motion-reduce:animate-none" size={13} strokeWidth={1.8} /> Applying…{:else}Save MCP servers <Check size={13} strokeWidth={1.8} />{/if}
-    </button>
-  </div>
 </div>

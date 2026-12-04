@@ -1,8 +1,7 @@
 export type OtelTracingProtocol = 'http/protobuf' | 'grpc'
 export type OtelTracingAuthMethod = 'none' | 'bearer' | 'api-key'
 
-/** Shape of `gen_ai.input.messages` produced by the bundled tracing plugin. */
-export type OtelTracingInputMessagesMode = 'full' | 'refs'
+/** How a published ref list is spelled on the span. Both are read back. */
 export type OtelTracingRefEncoding = 'base64url' | 'hex'
 
 /** Layer-2 resync trigger names. Structural checks and `sessionStart` are always on. */
@@ -42,11 +41,15 @@ export interface OtelTracingSettings {
   enabled: boolean
   serviceName: string
   endpoints: OtelTracingEndpoint[]
+  /**
+   * Where past conversations are read from, a Phoenix GraphQL endpoint. Empty
+   * derives it from the OTLP destination, which is a guess at a host and a port.
+   */
+  phoenixUrl: string
   capturePrompts: boolean
   captureResponses: boolean
   captureToolArguments: boolean
   maxContentLength: number
-  inputMessagesMode: OtelTracingInputMessagesMode
   maxSpansBetweenResyncs: number
   resyncOn: OtelTracingResyncTrigger[]
   refHashLength: number
@@ -73,12 +76,12 @@ export const DEFAULT_OTEL_TRACING_ENDPOINT: OtelTracingEndpoint = {
 export const DEFAULT_OTEL_TRACING_SETTINGS: OtelTracingSettings = {
   enabled: false,
   serviceName: 'helix',
+  phoenixUrl: '',
   endpoints: [],
   capturePrompts: false,
   captureResponses: false,
   captureToolArguments: false,
   maxContentLength: 8192,
-  inputMessagesMode: 'full',
   maxSpansBetweenResyncs: 16,
   resyncOn: ['exportGap', 'unknownEvent'],
   refHashLength: 12,
@@ -103,7 +106,6 @@ export function isOtelTracingSettings(value: unknown): value is OtelTracingSetti
     typeof settings.captureResponses === 'boolean' &&
     typeof settings.captureToolArguments === 'boolean' &&
     Number.isInteger(settings.maxContentLength) && (settings.maxContentLength as number) >= 64 && (settings.maxContentLength as number) <= 65_536 &&
-    isInputMessagesMode(settings.inputMessagesMode) &&
     validInteger(settings.maxSpansBetweenResyncs, 0, 100_000) &&
     Array.isArray(settings.resyncOn) && settings.resyncOn.every(isOtelResyncTrigger) &&
     validInteger(settings.refHashLength, 8, 16) &&
@@ -134,12 +136,12 @@ export function normalizeOtelTracingSettings(value: unknown): OtelTracingSetting
   return {
     enabled: typeof settings.enabled === 'boolean' ? settings.enabled : DEFAULT_OTEL_TRACING_SETTINGS.enabled,
     serviceName: typeof settings.serviceName === 'string' ? settings.serviceName : DEFAULT_OTEL_TRACING_SETTINGS.serviceName,
+    phoenixUrl: typeof settings.phoenixUrl === 'string' ? settings.phoenixUrl.trim() : DEFAULT_OTEL_TRACING_SETTINGS.phoenixUrl,
     endpoints,
     capturePrompts: typeof settings.capturePrompts === 'boolean' ? settings.capturePrompts : DEFAULT_OTEL_TRACING_SETTINGS.capturePrompts,
     captureResponses: typeof settings.captureResponses === 'boolean' ? settings.captureResponses : DEFAULT_OTEL_TRACING_SETTINGS.captureResponses,
     captureToolArguments: typeof settings.captureToolArguments === 'boolean' ? settings.captureToolArguments : DEFAULT_OTEL_TRACING_SETTINGS.captureToolArguments,
     maxContentLength: validInteger(settings.maxContentLength, 64, 65_536) ? settings.maxContentLength : DEFAULT_OTEL_TRACING_SETTINGS.maxContentLength,
-    inputMessagesMode: isInputMessagesMode(settings.inputMessagesMode) ? settings.inputMessagesMode : DEFAULT_OTEL_TRACING_SETTINGS.inputMessagesMode,
     maxSpansBetweenResyncs: validInteger(settings.maxSpansBetweenResyncs, 0, 100_000) ? settings.maxSpansBetweenResyncs : DEFAULT_OTEL_TRACING_SETTINGS.maxSpansBetweenResyncs,
     resyncOn: normalizeResyncTriggers(settings.resyncOn),
     refHashLength: validInteger(settings.refHashLength, 8, 16) ? settings.refHashLength : DEFAULT_OTEL_TRACING_SETTINGS.refHashLength,
@@ -152,16 +154,12 @@ export function normalizeOtelTracingSettings(value: unknown): OtelTracingSetting
   }
 }
 
-/** True when the settings use content refs, the modes where entry bytes leave the span. */
-export function usesOtelMessageRefs(settings: OtelTracingSettings): boolean {
-  return settings.inputMessagesMode !== 'full'
-}
-
 /** Removes webview-only credential state before saving settings to VS Code configuration. */
 export function persistedOtelTracingSettings(settings: OtelTracingSettings): Omit<OtelTracingSettings, 'endpoints'> & { endpoints: Array<Omit<OtelTracingEndpoint, 'credentialConfigured' | 'credentialDraft' | 'clearCredential'>> } {
   return {
     enabled: settings.enabled,
     serviceName: settings.serviceName,
+    phoenixUrl: settings.phoenixUrl.trim(),
     endpoints: settings.endpoints.map((endpoint) => ({
       id: endpoint.id,
       url: endpoint.url.trim(),
@@ -175,7 +173,6 @@ export function persistedOtelTracingSettings(settings: OtelTracingSettings): Omi
     captureResponses: settings.captureResponses,
     captureToolArguments: settings.captureToolArguments,
     maxContentLength: settings.maxContentLength,
-    inputMessagesMode: settings.inputMessagesMode,
     maxSpansBetweenResyncs: settings.maxSpansBetweenResyncs,
     resyncOn: [...settings.resyncOn],
     refHashLength: settings.refHashLength,
@@ -239,10 +236,6 @@ function normalizeEndpoint(value: unknown, index: number): OtelTracingEndpoint {
 
 function validInteger(value: unknown, minimum: number, maximum: number): value is number {
   return Number.isInteger(value) && (value as number) >= minimum && (value as number) <= maximum
-}
-
-function isInputMessagesMode(value: unknown): value is OtelTracingInputMessagesMode {
-  return value === 'full' || value === 'refs'
 }
 
 function isRefEncoding(value: unknown): value is OtelTracingRefEncoding {

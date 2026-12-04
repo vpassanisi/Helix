@@ -1,4 +1,5 @@
 import { normalizeDisabledToolBundles } from '../../shared/tool-bundles.js'
+import { toolsDirty } from './settings-dirty.js'
 import type { SidebarMessage, SidebarSettings } from '../types.js'
 
 /**
@@ -25,6 +26,11 @@ export class ToolBundlesState {
 
   reset(): void {
     this.disabled = [...this.saved]
+  }
+
+  /** True when the draft differs from the saved list, for the header's Save. */
+  get dirty(): boolean {
+    return toolsDirty(this.saved, this.disabled)
   }
 
   beginSave(): void {

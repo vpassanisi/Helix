@@ -4,7 +4,6 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UserQuestionAnswer } from '../shared/user-question.js'
-import type { SkillCatalog, SkillTurnSelection } from '../shared/skills.js'
 import { isCommandCatalog } from '../shared/commands.js'
 import { isRecord } from '../shared/value-utils.js'
 import {
@@ -35,9 +34,6 @@ export interface ControlBridgeOptions {
 }
 
 export interface ControlBroker {
-  skillCatalog?(sessionId: string): Promise<SkillCatalog>
-  stageSkills?(sessionId: string, selection: SkillTurnSelection): Promise<void>
-  clearSkills?(sessionId: string): Promise<void>
   stageModelInstructions?(sessionId: string, instructions: string | null): Promise<void>
   clearModelInstructions?(sessionId: string): Promise<void>
   readonly endpoint: string | undefined
@@ -281,10 +277,6 @@ export class LocalControlBridge implements ControlBroker {
     await this.request('session.setReasoningEffort', sessionId, { reasoningEffort })
   }
 
-  async skillCatalog(sessionId: string): Promise<SkillCatalog> {
-    return await this.request('skills.catalog', sessionId) as SkillCatalog
-  }
-
   /**
    * A command run is a Host-side operation, and `/compact` runs a summarization
    * request inside it, so the ordinary five-second control timeout is far too
@@ -306,11 +298,6 @@ export class LocalControlBridge implements ControlBroker {
       ...(typeof result.commandId === 'string' ? { commandId: result.commandId } : {}),
     }
   }
-  async stageSkills(sessionId: string, selection: SkillTurnSelection): Promise<void> {
-    await this.request('skills.stage', sessionId, { ...selection })
-  }
-  async clearSkills(sessionId: string): Promise<void> { await this.request('skills.clear', sessionId) }
-
   async stageModelInstructions(sessionId: string, instructions: string | null): Promise<void> {
     await this.request('modelInstructions.stage', sessionId, { instructions })
   }

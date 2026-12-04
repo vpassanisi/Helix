@@ -2,7 +2,7 @@
   import { defineMeta } from '@storybook/addon-svelte-csf'
   import { fn } from 'storybook/test'
   import MessageRow from '../src/webview/components/MessageRow.svelte'
-  import { chatMessages, genUiDismissed, genUiFailed, planCommandMessage, planRuleMessage, planRuleOffMessage, questionMessage, uiCardMessage } from './fixtures.js'
+  import { chatMessages, genUiDismissed, genUiFailed, historyLoadedMessage, longUserMessage, planCommandMessage, planRuleMessage, planRuleOffMessage, questionMessage, uiCardMessage } from './fixtures.js'
 
   const { Story } = defineMeta({
     title: 'Chat/MessageRow', component: MessageRow,
@@ -11,6 +11,9 @@
 </script>
 
 <Story name="User" />
+<!-- A user line read back from a past conversation: it carries the whole element, so it
+     starts collapsed. Clicking anywhere in the box opens it, and closes it again. -->
+<Story name="User long" args={{ message: longUserMessage }} />
 <Story name="Reasoning active" args={{ message: chatMessages[1], thinking: true }} />
 <Story name="Assistant" args={{ message: chatMessages[2] }} />
 <Story name="Tool" args={{ message: chatMessages[3] }} />
@@ -24,3 +27,7 @@
 <Story name="Plan command" args={{ message: planCommandMessage }} />
 <Story name="Plan mode rule" args={{ message: planRuleMessage }} />
 <Story name="Plan mode rule off" args={{ message: planRuleOffMessage }} />
+<!-- A conversation read back from Phoenix: a grey rule, collapsed, no report text. -->
+<Story name="History loaded" args={{ message: historyLoadedMessage }} />
+<!-- The same row with the report opened by a click on the rule. -->
+<Story name="History loaded open" args={{ message: { ...historyLoadedMessage, panelOpen: true } }} />

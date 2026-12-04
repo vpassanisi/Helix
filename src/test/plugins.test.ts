@@ -2,17 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   configuredPluginBundles,
-  createOtelTracingPlugin,
+  createHelixPersistencePlugin,
   pluginPatchLines,
 } from '../runtime/plugins.js'
 
-test('createOtelTracingPlugin points at the bundled plugin and normalizes config', () => {
-  const plugin = createOtelTracingPlugin('/ext', { enabled: true, serviceName: 'helix' })
-  assert.equal(plugin.id, 'dsh-otel-tracing')
-  assert.equal(plugin.modulePath, '/ext/out/plugins/dsh-otel-plugin/index.mjs')
-  assert.deepEqual(plugin.config, { enabled: true, serviceName: 'helix' })
+test('createHelixPersistencePlugin points at the bundled plugin and normalizes config', () => {
+  const plugin = createHelixPersistencePlugin('/ext', { tracing: { enabled: true }, phoenix: { endpoint: 'http://127.0.0.1:6006/graphql' } })
+  assert.equal(plugin.id, 'helix-phoenix-persistence')
+  assert.equal(plugin.modulePath, '/ext/out/plugins/dsh-phoenix-persistence/index.mjs')
+  assert.deepEqual(plugin.config, { tracing: { enabled: true }, phoenix: { endpoint: 'http://127.0.0.1:6006/graphql' } })
 
-  assert.deepEqual(createOtelTracingPlugin('/ext', 'broken').config, {}, 'a non-object config falls back to an empty one')
+  assert.deepEqual(createHelixPersistencePlugin('/ext', 'broken').config, {}, 'a non-object config falls back to an empty one')
 })
 
 test('configuredPluginBundles keeps only enabled, well-formed entries', () => {

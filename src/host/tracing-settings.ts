@@ -4,12 +4,19 @@ import {
   isValidOtelEndpointId,
   isValidOtelHeaderName,
   normalizeOtelTracingSettings,
-  usesOtelMessageRefs,
   type OtelTracingSettings,
 } from '../shared/otel-tracing.js'
 import { validateHttpUrl } from './mcp-settings.js'
 
 const OTEL_SECRET_PREFIX = 'deepseekHarness.otelTracing.endpoint.'
+
+/**
+ * Message content leaves the span by reference, always: each message publishes once as
+ * a content hash, and a checkpoint span carries the full ordered list. That is the only
+ * shape the conversation reader understands, so Helix never asks the exporter for the
+ * inline mode, where every span repeats the prompt.
+ */
+const OTEL_INPUT_MESSAGES_MODE = 'refs' as const
 
 export function otelEndpointSecretKey(id: string): string {
   return `${OTEL_SECRET_PREFIX}${id}.credential`
@@ -117,7 +124,7 @@ export async function buildRuntimeTracingConfig(secrets: vscode.SecretStorage): 
     captureResponses: tracing.captureResponses,
     captureToolArguments: tracing.captureToolArguments,
     maxContentLength: tracing.maxContentLength,
-    inputMessagesMode: tracing.inputMessagesMode,
+    inputMessagesMode: OTEL_INPUT_MESSAGES_MODE,
     maxSpansBetweenResyncs: tracing.maxSpansBetweenResyncs,
     resyncOn: tracing.resyncOn,
     refHashLength: tracing.refHashLength,

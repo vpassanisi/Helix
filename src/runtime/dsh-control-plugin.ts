@@ -8,7 +8,6 @@ import { stringValue } from '../shared/value-utils.js'
 import { USER_QUESTION_INSTRUCTIONS } from '../shared/user-question.js'
 import { MAX_MODEL_SYSTEM_INSTRUCTIONS_CHARACTERS } from './model-catalog.js'
 import { DshQuestionBridge } from './dsh-question-bridge.js'
-import { DshSkillBridge } from './dsh-skill-bridge.js'
 import { ControlTransport } from './dsh-control-transport.js'
 import { DshApprovalBridge } from './dsh-approval-bridge.js'
 import { DshToolPresentationBridge } from './dsh-tool-presentation-bridge.js'
@@ -36,7 +35,7 @@ const MODEL_INSTRUCTIONS_HEADER = 'The user provided these instructions directly
  * extension without shipping a second DSH dependency tree.
  *
  * Composition root: the transport owns the socket, and the bridges own
- * approvals, questions, skills, previews and commands. This file wires them
+ * approvals, questions, previews and commands. This file wires them
  * to the DSH context and dispatches Host requests.
  */
 export default function helixControlPlugin(ctx: any, config: { cwd?: string } = {}): void {
@@ -66,7 +65,6 @@ export default function helixControlPlugin(ctx: any, config: { cwd?: string } = 
     (request, result, error) => transport.sendResponse(request, result, error),
     (sessionId, method, params) => transport.sendEvent(sessionId, method, params),
   )
-  const skills = new DshSkillBridge(ctx, config.cwd ?? process.cwd())
 
   const reasoningEfforts = new Map<string, string | null>()
   const modelInstructions = new Map<string, string>()
@@ -172,9 +170,6 @@ export default function helixControlPlugin(ctx: any, config: { cwd?: string } = 
 
   const handleRequest = async (request: ControlRequestEnvelope): Promise<void> => {
     try {
-      if (request.method === 'skills.catalog') { transport.sendResponse(request, await skills.catalog(request.sessionId)); return }
-      if (request.method === 'skills.stage') { await skills.stage(request.sessionId, request.params); transport.sendResponse(request, { accepted: true }); return }
-      if (request.method === 'skills.clear') { skills.clear(request.sessionId); transport.sendResponse(request, { accepted: true }); return }
       if (request.method === 'modelInstructions.stage') { stageModelInstructions(request.sessionId, request.params); transport.sendResponse(request, { accepted: true }); return }
       if (request.method === 'modelInstructions.clear') { modelInstructions.delete(request.sessionId); transport.sendResponse(request, { accepted: true }); return }
       if (request.method === 'capabilities.get') return handleCapabilities(request)
@@ -236,12 +231,18 @@ export default function helixControlPlugin(ctx: any, config: { cwd?: string } = 
     next: () => Promise<any>,
   ): Promise<any> => {
     const sessionId = stringValue(context?.agent?.id)
-    const assembled = await skills.assemble(assembly, context, next)
+    const assembled = await next()
     const instructions = sessionId === undefined ? undefined : modelInstructions.get(sessionId)
     if (Array.isArray(assembled.sections) && instructions !== undefined &&
       !assembled.sections.some((section: any) => section.name === 'helix:model-instructions')) {
       // Literal text: a card may quote braces, and prompt variables are not the user's syntax.
-      assembled.sections.push({ name: 'helix:model-instructions', text: `${MODEL_INSTRUCTIONS_HEADER}\n\n${instructions}`, interpolate: false })
+      const section = { name: 'helix:model-instructions', text: `${MODEL_INSTRUCTIONS_HEADER}\n\n${instructions}`, interpolate: false }
+      // The user's card for this model outranks the per-tool guidance, so it lands above
+      // `tool:*` and `mcp:*`. Sections join in array order, and the registry has already
+      // sorted them, so the insert index is the placement.
+      const firstToolSection = assembled.sections.findIndex((entry: any) => /^(?:tool:|mcp:)/.test(String(entry?.name ?? '')))
+      if (firstToolSection >= 0) assembled.sections.splice(firstToolSection, 0, section)
+      else assembled.sections.push(section)
     }
     if (Array.isArray(assembled.sections) && !assembled.sections.some((section: any) => section.name === 'helix:user-questions')) {
       assembled.sections.push({ name: 'helix:user-questions', text: USER_QUESTION_INSTRUCTIONS })
@@ -251,11 +252,7 @@ export default function helixControlPlugin(ctx: any, config: { cwd?: string } = 
   }
 
   try {
-    ctx.on?.('agent/created', skills.created, { global: true })
-    ctx.on?.('agent/disposed', skills.disposed, { global: true })
     ctx.on?.('agent/disposed', onAgentDisposed, { global: true })
-    ctx.on?.('agent/pre-step', skills.preStep, { global: true, prepend: true })
-    ctx.on?.('skills/change', () => transport.sendEvent('', 'skills.changed', {}))
     ctx.on?.('commands/change', commands.globalChange)
     ctx.on?.('agent/created', commands.agentCreated, { global: true })
     ctx.on?.('tools/execute', questions.execute, { global: true })
@@ -270,7 +267,6 @@ export default function helixControlPlugin(ctx: any, config: { cwd?: string } = 
       if (originalFetch !== undefined) globalThis.fetch = originalFetch
       transport.dispose()
       questions.dispose()
-      skills.dispose()
       approvals.cancelAll()
       preview.clear()
       modelInstructions.clear()

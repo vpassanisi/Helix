@@ -205,6 +205,42 @@ test('a restart tolerates routed ids that were never persisted', async () => {
   assert.equal(runtime.currentState, 'stopped')
 })
 
+test('a conversation loaded into a running runtime is resumed, not left to be minted', async () => {
+  const calls: string[] = []
+  const runtime = new HarnessRuntime({
+    createControlBridge: (_options: ControlBridgeOptions) => fakeBridge(true, calls),
+    createClient: (_options: HarnessClientOptions) => fakeClient(calls),
+  })
+
+  assert.equal(await runtime.resumeSession('loaded-conversation'), false, 'a runtime that is not running opens nothing')
+  assert.ok(!calls.includes('client.resume:loaded-conversation'), 'and asks the client for nothing: the start resumes routed ids')
+
+  const route = runtime.registerSession('active-session', () => undefined)
+  await runtime.start(runtimeOptions())
+  assert.equal(await runtime.resumeSession('loaded-conversation'), true, 'the id is opened on the running runtime')
+  assert.ok(calls.indexOf('client.resume:loaded-conversation') > calls.lastIndexOf('client.initialize'),
+    'the resume runs on the initialized client, so its log seeds the Agent')
+
+  route.dispose()
+  await runtime.dispose()
+})
+
+test('an id with nothing to resume resumes to false and leaves the runtime ready', async () => {
+  const calls: string[] = []
+  const runtime = new HarnessRuntime({
+    createControlBridge: (_options: ControlBridgeOptions) => fakeBridge(true, calls),
+    createClient: (_options: HarnessClientOptions) =>
+    fakeClient(calls, undefined, undefined, new Error('session "loaded-conversation" not found')),
+  })
+
+  await runtime.start(runtimeOptions())
+  assert.equal(await runtime.resumeSession('loaded-conversation'), false, 'an id never minted has no log to read')
+  assert.equal(runtime.currentState, 'ready', 'that is not a runtime fault, so nothing is torn down')
+  assert.equal(await runtime.prompt('loaded-conversation', []), 'turn-1', 'the next prompt mints it')
+
+  await runtime.dispose()
+})
+
 test('stages reasoning effort on the running session without restarting DSH', async () => {
   const calls: string[] = []
   const runtime = new HarnessRuntime({
@@ -275,7 +311,7 @@ test('writes an isolated DSH sessions root into the runtime patch', async () => 
   const patchPath = clientOptions?.patches?.[0]
   assert.ok(patchPath)
   const patch = await readFile(patchPath, 'utf8')
-  assert.match(patch, /- id: sessions\n  config:\n    root: "\/tmp\/preview-session-store"/)
+  assert.match(patch, /- id: session-persistence-jsonl\n  config:\n    root: "\/tmp\/preview-session-store"/)
   assert.match(patch, /id: helix-question-tool\n\s+name: "file:.*dsh-question-tool-plugin\.js"/)
   assert.match(patch, /id: helix-report-progress-tool\n\s+name: "file:.*dsh-report-progress-plugin\.js"\n\s+config:\n\s+enabled: true/)
   await runtime.dispose()
@@ -511,27 +547,6 @@ test('previews the selected route and fresh-chat default effort, then removes te
   assert.deepEqual(preview.promptBreakdown?.systemSections, [{ name: 'harness:identity', text: 'Harness identity.' }])
   assert.equal(disposed, true)
   await assert.rejects(access(sessionRoot!), { code: 'ENOENT' })
-})
-
-test('request preview skips skill staging when feature-gated preparation returns no selection', async () => {
-  let staged = false
-  let captureId = ''
-  const controller = new RequestPreviewController({
-    getRuntimeOptions: async () => runtimeOptions(), resolveReasoningEffort: async () => undefined,
-    prepareSkills: async () => undefined,
-    createRuntime: (onControlEvent) => ({
-      start: async () => undefined, setReasoningEffort: async () => undefined,
-      stageSkills: async () => { staged = true },
-      armRequestPreview: async (_sessionId, id) => { captureId = id },
-      prompt: async (sessionId) => {
-        onControlEvent({ eventId: 'capture-event', sessionId, method: 'request.previewCaptured',
-          params: { captureId, request: { provider: 'route', model: 'model', messages: [] } } })
-        return 'turn'
-      }, dispose: async () => undefined,
-    }),
-  })
-  await controller.run('normal preview')
-  assert.equal(staged, false)
 })
 
 test('request preview reports startup failures and removes its temporary sessions root', async () => {

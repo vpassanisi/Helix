@@ -1,0 +1,13 @@
+{
+  "_note": "The upstream OTLP tracing plugin sources this extension's exporter runs on. The Phoenix persistence plugin mounts them verbatim. A hash here changes only when the vendored code is deliberately updated from a DSH release.",
+  "files": {
+    "src/adapter.ts": "a887a90a5565295bfc0744d7d80a50f2f98d3d1e2209df9db7994cf4e992868b",
+    "src/config.ts": "3331ca490f1de9a4b197a8006e3d303ff1579d6f98b38e7ddd8203673234e23b",
+    "src/dsh-events.ts": "f3a272197a7c3768a0b0f4912fb4af4b065d3fc64398e8843f5298281cfb2765",
+    "src/exporters.ts": "123ec8a3900d9e2a97e496a216767c02d268a0144afd304e2b0deb9036d39a3f",
+    "src/index.ts": "460346ed0cdd4d643317f266bf3492e7e85aaf8b43da0f5db29c72a785f352b0",
+    "src/privacy.ts": "857d35cf7b2a20767ca1651621d6c2f78a6f94601c05a555dc738aa97e2d1e1e",
+    "src/refs.ts": "174c8c1db05772abaad7ecb1002aa2081c98110d2414b6fe411ae3bf629d6bd3",
+    "src/resolve.ts": "7afb72f7634a51fbb9b2aaf1a3e2fb2647930cfc7775a7d096a04d97b6b1671d"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "esModuleInterop": true,
+    "types": ["node"]
+  },
+  "include": [
+    "plugins/**/*.ts",
+    "src/shared/phoenix-api.ts",
+    "src/shared/phoenix-import.ts",
+    "src/shared/phoenix-reconstruct.ts"
+  ]
+}

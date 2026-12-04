@@ -11,3 +11,6 @@ out/
 storybook-static/
 debug-storybook.log
 .playwright-mcp/
+
+# Phoenix error-analysis sidecar notes (phoenix-error-analysis skill)
+.px/

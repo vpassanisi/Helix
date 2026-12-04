@@ -561,7 +561,12 @@ test('stages the model card instructions on the session that selected it', async
   process.env.HELIX_CONTROL_TOKEN = bridge.token
 
   const freshAssembly = () => ({
-    sections: [{ name: 'harness:identity', text: 'You are a coding assistant.' }],
+    sections: [
+      { name: 'harness:identity', text: 'You are a coding assistant.' },
+      { name: 'deployment:persona-prefix', text: 'Helix is a coding assistant in VS Code.' },
+      { name: 'tool:bash', text: 'Check the exit code marker.' },
+      { name: 'mcp:playwrite', text: 'Drive the browser through the MCP tools.' },
+    ],
     contexts: [],
     tools: [],
     variables: {},
@@ -596,6 +601,10 @@ test('stages the model card instructions on the session that selected it', async
     assert.ok(section.text.indexOf('Prefer grep') > section.text.indexOf('The user provided these instructions'), 'the framing sentence precedes the card text')
     assert.match(section.text, /\{\{braces\}\}/)
     assert.equal(section.interpolate, false, 'card text stays literal, not prompt-variable syntax')
+    const names = staged.sections.map((entry: any) => entry.name)
+    assert.ok(names.indexOf('helix:model-instructions') > names.indexOf('deployment:persona-prefix'), 'the card stays below the harness identity and persona')
+    assert.ok(names.indexOf('helix:model-instructions') < names.indexOf('tool:bash'), 'the card lands above the per-tool guidance')
+    assert.equal(names[names.length - 1], 'helix:user-questions', 'the ask-the-user rule keeps the tail')
 
     const untouched = await assembleFor('child-session')
     assert.equal(instructionSection(untouched), undefined, 'another session never sees this model card')

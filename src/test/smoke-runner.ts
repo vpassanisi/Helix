@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import * as vscode from 'vscode'
 import { run as runBrowserSmoke } from './browser-vscode-smoke.js'
 import { run as runQuestionSmoke } from './question-vscode-smoke.js'
-import { run as runSkillsSmoke } from './skills-vscode-smoke.js'
 import { run as runSubagentSmoke } from './subagent-vscode-smoke.js'
 
 export interface SmokeSuiteResult {
@@ -21,7 +20,6 @@ export interface SmokeSuiteResult {
 const SUITES: Array<{ name: string; run: () => Promise<void> }> = [
   { name: 'question', run: runQuestionSmoke },
   { name: 'subagent', run: runSubagentSmoke },
-  { name: 'skills', run: runSkillsSmoke },
   { name: 'browser', run: runBrowserSmoke },
 ]
 

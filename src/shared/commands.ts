@@ -32,6 +32,16 @@ export interface CommandInvocation {
   args: string
 }
 
+/**
+ * The name a restored conversation reports under.
+ *
+ * The loader is not a composer command: a row in the conversation picker starts
+ * it. It reports through the same `commandResult` envelope, so the Webview can
+ * tell a restore that has settled from one still reading Phoenix, and stop the
+ * spinner it showed while waiting.
+ */
+export const CONVERSATION_LOADER_COMMAND = 'load-conversation'
+
 /** One settled command run, as the Host registry normalizes it. */
 export interface CommandResult {
   kind: 'success' | 'error'

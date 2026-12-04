@@ -1,3 +1,4 @@
+import { modelsDirty } from './settings-dirty.js'
 import { discoveredToEditorDraft, toModelDraft, toModelEditorDraft } from './model-mappers.js'
 import type { ModelEditorDraft, SidebarDiscoveredModel, SidebarMessage, SidebarModel } from '../types.js'
 
@@ -53,6 +54,11 @@ export class ModelCatalogState {
   /** Called when the page closes: unsaved edits are dropped for the saved catalog. */
   resetDrafts(): void {
     this.drafts = this.editorDrafts(this.models)
+  }
+
+  /** True when the cards differ from the saved catalog, for the header's Save. */
+  get dirty(): boolean {
+    return modelsDirty(this.models, this.drafts)
   }
 
   addDiscovered(modelId: string): { outcome: 'added' | 'exists' | 'unknown'; label: string } {

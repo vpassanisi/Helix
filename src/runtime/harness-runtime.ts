@@ -18,7 +18,6 @@ import { createElectronHarnessClient, ELECTRON_DSH_LAUNCHER } from './electron-l
 import { SerialTaskQueue } from './serial-task-queue.js'
 import type { UserQuestionAnswer } from '../shared/user-question.js'
 import { stringValue } from '../shared/value-utils.js'
-import type { SkillCatalog, SkillTurnSelection } from '../shared/skills.js'
 import type { CommandCatalog } from '../shared/commands.js'
 import type { ControlCommandResult } from './control-protocol.js'
 import type {
@@ -173,12 +172,44 @@ export class HarnessRuntime {
    * prompt mints it fresh.
    */
   private async resumePersistedSessions(client: HarnessClient): Promise<void> {
-    for (const route of [...this.sessionRoutes]) {
-      try {
-        await client.resumeSession(route.rootSessionId)
-      } catch {
-        // The id was never persisted; the next prompt creates it.
-      }
+    for (const route of [...this.sessionRoutes]) await this.resumeOn(client, route.rootSessionId)
+  }
+
+  /**
+   * Reopen one id on the running runtime, so the Agent behind it carries the
+   * history its stored log holds.
+   *
+   * This is the only door through which history reaches an Agent. The runtime
+   * mints a session on its first prompt, and a minted Agent is prepared from an
+   * empty seed: it never reads the log the persistence backend holds. Only a
+   * resume reads that log and seeds the Agent with it. So a conversation that
+   * arrives while the runtime is already running — a click in the picker — has
+   * to be resumed here, or its first prompt mints an Agent that has never
+   * heard of the turns the chat is showing.
+   *
+   * Silent when the runtime is not ready: the start resumes routed ids, so the
+   * caller decides when to start it.
+   *
+   * @returns whether the runtime opened the id, false when it was not running
+   * or the id had nothing to open.
+   */
+  async resumeSession(sessionId: string): Promise<boolean> {
+    const handle = this.handle
+    if (handle === undefined || this.state !== 'ready') return false
+    return await this.resumeOn(handle.client, sessionId)
+  }
+
+  /**
+   * One resume, tolerant of the two shapes that are not a fault: an id with no
+   * stored log, which the next prompt mints, and an id the runtime already has
+   * open, whose live Agent already carries its history.
+   */
+  private async resumeOn(client: HarnessClient, sessionId: string): Promise<boolean> {
+    try {
+      await client.resumeSession(sessionId)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -220,18 +251,6 @@ export class HarnessRuntime {
       throw error
     }
   }
-
-  async skillCatalog(sessionId: string): Promise<SkillCatalog> {
-    const bridge = this.handle?.controlBridge
-    if (!bridge?.skillCatalog) throw new Error('Skill discovery is unavailable in this runtime.')
-    return bridge.skillCatalog(sessionId)
-  }
-  async stageSkills(sessionId: string, selection: SkillTurnSelection): Promise<void> {
-    const bridge = this.handle?.controlBridge
-    if (!bridge?.stageSkills) throw new Error('Skill preloading is unavailable in this runtime.')
-    await bridge.stageSkills(sessionId, selection)
-  }
-  async clearSkills(sessionId: string): Promise<void> { await this.handle?.controlBridge.clearSkills?.(sessionId) }
 
   /**
    * A model card's own instructions, staged for one session. Best-effort: an

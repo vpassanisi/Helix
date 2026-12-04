@@ -8,7 +8,7 @@
 
   const { Story } = defineMeta({
     title: 'Settings/ModelsSettings', component: ModelsSettings, render: template,
-    args: { modelDrafts, discoveredModels, modelsLoading: false, modelsError: '', modelCatalogLoading: false, modelCatalogSaving: false, modelCatalogError: '', modelOptionLabel, onAddModel: fn(), onRefreshModels: fn(), onSaveModels: fn(), onStatus: fn() },
+    args: { modelDrafts, discoveredModels, modelsLoading: false, modelsError: '', modelCatalogLoading: false, modelCatalogSaving: false, modelCatalogError: '', modelOptionLabel, onAddModel: fn(), onRefreshModels: fn(), onStatus: fn() },
   })
 </script>
 

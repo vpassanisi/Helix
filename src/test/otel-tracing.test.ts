@@ -111,7 +111,7 @@ test('endpoint ids and header names follow the protocol-safe patterns', () => {
 })
 
 test('the message-ref settings carry the plugin defaults', () => {
-  assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.inputMessagesMode, 'full', 'Helix starts in the mode that reproduces the shipped behaviour')
+  assert.equal('inputMessagesMode' in DEFAULT_OTEL_TRACING_SETTINGS, false, 'content travels by reference, always, so the settings carry no mode to choose')
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.maxSpansBetweenResyncs, 16)
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.refHashLength, 12)
   assert.equal(DEFAULT_OTEL_TRACING_SETTINGS.refEncoding, 'base64url')
@@ -125,7 +125,6 @@ test('the message-ref settings carry the plugin defaults', () => {
 test('normalizeOtelTracingSettings falls back per message-ref field', () => {
   const normalized = normalizeOtelTracingSettings({
     ...DEFAULT_OTEL_TRACING_SETTINGS,
-    inputMessagesMode: 'hashes',
     maxSpansBetweenResyncs: -1,
     refHashLength: 7,
     refEncoding: 'base58',
@@ -134,7 +133,6 @@ test('normalizeOtelTracingSettings falls back per message-ref field', () => {
     captureSystemPromptSections: 'yes',
     exportGapResyncs: 0,
   })
-  assert.equal(normalized.inputMessagesMode, 'full')
   assert.equal(normalized.maxSpansBetweenResyncs, 16)
   assert.equal(normalized.refHashLength, 12)
   assert.equal(normalized.refEncoding, 'base64url')
@@ -144,21 +142,22 @@ test('normalizeOtelTracingSettings falls back per message-ref field', () => {
   assert.equal(normalized.exportGapResyncs, true)
 
   const refs = normalizeOtelTracingSettings({
-    inputMessagesMode: 'refs',
     maxSpansBetweenResyncs: 0,
     refHashLength: 16,
     refEncoding: 'hex',
   })
-  assert.equal(refs.inputMessagesMode, 'refs')
   assert.equal(refs.maxSpansBetweenResyncs, 0, 'zero is a real choice: it checkpoints only at session start')
   assert.equal(refs.refHashLength, 16)
   assert.equal(refs.refEncoding, 'hex')
 })
 
-test('a removed message mode falls back to the shipped default', () => {
-  for (const legacy of ['objects', 'checkpoint', 'omit']) {
+test('a stored input-messages mode is ignored, and a settings block carrying one stays valid', () => {
+  // The inline mode is gone from Helix: a settings.json written while it existed names a
+  // value nothing reads, so normalization drops it and validation keeps the block.
+  for (const legacy of ['full', 'refs', 'objects', 'checkpoint', 'omit']) {
     const stored = normalizeOtelTracingSettings({ ...DEFAULT_OTEL_TRACING_SETTINGS, inputMessagesMode: legacy as never })
-    assert.equal(stored.inputMessagesMode, 'full', `${legacy} is gone, so a stored value of it normalizes to full`)
+    assert.equal('inputMessagesMode' in stored, false, `${legacy} is gone, so a stored value of it is dropped`)
+    assert.equal(isOtelTracingSettings(stored), true, `${legacy} in a stored block is not a broken block`)
   }
 })
 
@@ -175,7 +174,6 @@ test('isOtelTracingSettings rejects damaged message-ref settings', () => {
   const settings: OtelTracingSettings = { ...DEFAULT_OTEL_TRACING_SETTINGS, endpoints: [endpoint()] }
   assert.equal(isOtelTracingSettings(settings), true, 'the shipped defaults validate')
 
-  assert.equal(isOtelTracingSettings({ ...settings, inputMessagesMode: 'hashes' as never }), false)
   assert.equal(isOtelTracingSettings({ ...settings, maxSpansBetweenResyncs: 100_001 }), false)
   assert.equal(isOtelTracingSettings({ ...settings, refHashLength: 17 }), false)
   assert.equal(isOtelTracingSettings({ ...settings, refEncoding: 'hexupper' as never }), false)
@@ -187,12 +185,10 @@ test('isOtelTracingSettings rejects damaged message-ref settings', () => {
 test('persistedOtelTracingSettings keeps every message-ref setting and copies the trigger list', () => {
   const settings: OtelTracingSettings = {
     ...DEFAULT_OTEL_TRACING_SETTINGS,
-    inputMessagesMode: 'refs',
     resyncOn: ['userMessage'],
     refEncoding: 'hex',
   }
   const persisted = persistedOtelTracingSettings(settings)
-  assert.equal(persisted.inputMessagesMode, 'refs')
   assert.deepEqual(persisted.resyncOn, ['userMessage'])
   assert.equal(persisted.refEncoding, 'hex')
 

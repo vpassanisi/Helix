@@ -4,7 +4,7 @@
   import type { ComponentProps } from 'svelte'
   import Composer from '../src/webview/components/Composer.svelte'
   import Preview from './previews/ComposerPreview.svelte'
-  import { models, modelOptionLabel, changes, attachments, skills, suggestions, historyMessages } from './fixtures.js'
+  import { models, modelOptionLabel, changes, attachments, historyMessages } from './fixtures.js'
   import type { ChatMessage } from '../src/webview/types.js'
   type Args = ComponentProps<typeof Composer> & { messages?: ChatMessage[] }
   const { Story } = defineMeta({
@@ -14,7 +14,6 @@
       selectionAttached: true, codeChanges: [], changesOpen: false,
       models, model: models[0].id, reasoningEffort: 'high', modelChanging: false,
       contextUsedTokens: 24000, contextWindowTokens: 128000,
-      skillPickerEnabled: false, skills, skillSuggestions: suggestions, skillOverrides: { include: [], exclude: [] }, skillError: '',
       modelOptionLabel, onSubmit: fn(), onModelSelect: fn(), onReasoningEffortSelect: fn(), onRemoveBrowserAttachment: fn(), onToggleBrowserPicker: fn(),
     },
   })
@@ -33,7 +32,6 @@
 <Story name="Editor context" args={{ selection: { fileLabel: 'src/webview/App.svelte', languageId: 'svelte', ranges: [{ startLine: 10, startColumn: 1, endLine: 25, endColumn: 1 }] } }} />
 <Story name="Browser attachments" args={{ browserContext: { sessionId: 'preview', available: true, hasOpenBrowser: true, picking: false, attachments } }} />
 <Story name="Changes while generating" args={{ isGenerating: true, codeChanges: changes, changesOpen: true }} />
-<Story name="Skills enabled" args={{ skillPickerEnabled: true }} />
 <Story name="Slash menu" args={{ prompt: '/' }} />
 <Story name="Slash filter" args={{ prompt: '/comp' }} />
 <Story name="Command ready" args={{ prompt: '/compact' }} />

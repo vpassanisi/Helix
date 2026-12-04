@@ -2,7 +2,7 @@
   import { defineMeta } from '@storybook/addon-svelte-csf'
   import type { ComponentProps } from 'svelte'
   import Preview from './previews/TranscriptPreview.svelte'
-  import { changes, chatMessages, planCommandMessage, planRuleMessage, planRuleOffMessage, questionMessage, uiCardMessage } from './fixtures.js'
+  import { changes, chatMessages, historyLoadedMessage, planCommandMessage, planRuleMessage, planRuleOffMessage, questionMessage, uiCardMessage } from './fixtures.js'
 
   const args: ComponentProps<typeof Preview> = {
     messages: chatMessages, isGenerating: false, waitingForFirstResponse: false, codeChanges: [],
@@ -17,3 +17,5 @@
 <Story name="Question pending" args={{ messages: [chatMessages[0], questionMessage], isGenerating: true }} />
 <Story name="Card in the transcript" args={{ messages: [chatMessages[0], chatMessages[2], uiCardMessage, chatMessages[4]] }} />
 <Story name="Plan mode" args={{ messages: [planCommandMessage, planRuleMessage, chatMessages[2], planRuleOffMessage, chatMessages[3]] }} />
+<!-- The rule that opens a conversation read from Phoenix, with the turns that follow it. -->
+<Story name="History restored" args={{ messages: [historyLoadedMessage, chatMessages[2], chatMessages[3]] }} />

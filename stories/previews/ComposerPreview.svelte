@@ -12,7 +12,6 @@
   let prompt = $state('')
   let selectionAttached = $state(true)
   let changesOpen = $state(false)
-  let skillOverrides = $state<Args['skillOverrides']>({ include: [], exclude: [] })
   let model = $state('')
   let reasoningEffort = $state<string | null>(null)
   let isGenerating = $state(false)
@@ -26,7 +25,6 @@
     prompt = args.prompt
     selectionAttached = args.selectionAttached
     changesOpen = args.changesOpen
-    skillOverrides = structuredClone($state.snapshot(args.skillOverrides))
     model = args.model
     reasoningEffort = args.reasoningEffort
     isGenerating = args.isGenerating
@@ -61,7 +59,7 @@
     </div>
   {/if}
   <div class={hasHistory ? 'absolute inset-x-0 bottom-0' : ''}>
-  <Composer {...args} bind:prompt bind:selectionAttached bind:changesOpen bind:skillOverrides {model} {reasoningEffort} {isGenerating} {waitingForAnswer} {commands} {browserContext}
+  <Composer {...args} bind:prompt bind:selectionAttached bind:changesOpen {model} {reasoningEffort} {isGenerating} {waitingForAnswer} {commands} {browserContext}
     onSubmit={() => {
       args.onSubmit()
       if (isGenerating || waitingForAnswer) { isGenerating = false; waitingForAnswer = false }

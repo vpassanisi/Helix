@@ -1,4 +1,3 @@
-import { SkillController } from './host/skill-controller.js'
 import { CommandController } from './host/command-controller.js'
 import * as vscode from 'vscode'
 import type { ChangeTracker } from './runtime/change-tracker.js'
@@ -12,6 +11,10 @@ import { SettingsController } from './host/settings-controller.js'
 import { RequestPreviewCancelledError, RequestPreviewController } from './host/request-preview-controller.js'
 import { BrowserContextController } from './host/browser-context-controller.js'
 import { performUiAction } from './host/ui-action.js'
+import { ConversationListController } from './host/conversation-list.js'
+import { ConversationLoaderController } from './host/conversation-loader.js'
+import { ConversationFileStore } from './host/conversation-file-store.js'
+import { invalidatePhoenixSource } from './host/phoenix-endpoint.js'
 import { appendCapturedProviderRequest, armProviderRequestCapture } from './host/provider-request-capture.js'
 import { validateGenUiAction, type GenUiAction } from './shared/gen-ui.js'
 
@@ -23,7 +26,6 @@ class ExtensionApp {
   private readonly subscriptions: vscode.Disposable[] = []
   private readonly changeTracker: ChangeTracker
   private readonly settings: SettingsController
-  private readonly skills: SkillController
   private readonly commands: CommandController
   private submissionGeneration = 0
   private warmGeneration = 0
@@ -31,21 +33,20 @@ class ExtensionApp {
   private readonly requestPreview: RequestPreviewController
   private readonly session: SessionController
   private readonly browserContext: BrowserContextController
+  private readonly conversationStore: ConversationFileStore
+  private readonly conversationList: ConversationListController
+  private readonly conversationLoader: ConversationLoaderController
   private submitting = false
   private generating = false
   private readonly messageHandlers: Record<SidebarMessage['type'], SidebarHandler>
   private readonly outputChannel: vscode.OutputChannel
-  private readonly skillOutputChannel: vscode.OutputChannel
   private runtimeState: RuntimeState = 'stopped'
   private selection: SidebarState['selection']
-  private routingMetadata = ''
   private disposed = false
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.outputChannel = vscode.window.createOutputChannel('Helix Provider Requests')
     this.subscriptions.push(this.outputChannel)
-    this.skillOutputChannel = vscode.window.createOutputChannel('Helix Skill Selection')
-    this.subscriptions.push(this.skillOutputChannel)
     this.sidebar = new SidebarProvider(
       context.extensionUri,
       () => this.getSidebarState(),
@@ -65,7 +66,6 @@ class ExtensionApp {
           appendCapturedProviderRequest(this.outputChannel, event.params)
           return
         }
-        if (event.method === 'skills.changed') { this.skills?.invalidate(); this.sidebar.post({ type: 'skillsInvalidated' }); void this.loadSkills(); return }
         if (event.method === 'commands.changed') { this.commands?.invalidate(); void this.loadCommands(); return }
         this.session.handleControlEvent(event)
       },
@@ -78,18 +78,6 @@ class ExtensionApp {
       getRuntimeState: () => this.runtimeState,
       getActiveSessionId: () => this.session.currentSessionId,
       onError: (error) => this.postError(error),
-    })
-    this.skills = new SkillController({
-      currentSession: () => this.session.currentSessionId,
-      catalog: async (sessionId) => {
-        if (this.runtimeState !== 'ready') await this.runtime.start(await this.settings.runtimeOptions())
-        return this.runtime.skillCatalog(sessionId)
-      },
-      connection: () => this.settings.decisionConnection(),
-      metadata: () => JSON.stringify({ workspace: vscode.workspace.workspaceFolders?.[0]?.name ?? '', language: vscode.window.activeTextEditor?.document.languageId ?? '' }),
-      publish: (suggestions) => this.sidebar.post({ type: 'skillSuggestions', suggestions }),
-      publishCatalog: (sessionId, catalog) => this.sidebar.post({ type: 'skillCatalog', sessionId, catalog }),
-      diagnostic: (event) => this.skillOutputChannel.appendLine(JSON.stringify(event)),
     })
     this.commands = new CommandController({
       currentSession: () => this.session.currentSessionId,
@@ -114,16 +102,13 @@ class ExtensionApp {
       }),
     })
     this.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('deepseekHarness')) { this.skills.invalidate(); this.sidebar.post({ type: 'skillsInvalidated' }) }
-      if ((event.affectsConfiguration('deepseekHarness.otelTracing') && !this.settings.isApplyingTracingConfig()) || event.affectsConfiguration('deepseekHarness.plugins')) {
-        void this.settings.restartForPluginSettings()
+      if (event.affectsConfiguration('deepseekHarness.otelTracing')) {
+        // The conversations read resolves from the tracing settings, so an edit made
+        // outside the sidebar drops the endpoint kept for a minute.
+        invalidatePhoenixSource()
+        if (!this.settings.isApplyingTracingConfig()) void this.settings.restartForPluginSettings()
       }
-      if (event.affectsConfiguration('deepseekHarness.experimentalSkillPicker')) {
-        void this.settings.postSettings()
-        if (!this.settings.skillPickerEnabled() && this.runtimeState === 'ready') {
-          void this.runtime.clearSkills(this.session.currentSessionId).catch(() => undefined)
-        }
-      }
+      if (event.affectsConfiguration('deepseekHarness.plugins')) void this.settings.restartForPluginSettings()
     }))
     this.requestPreview = new RequestPreviewController({
       getRuntimeOptions: () => this.settings.runtimeOptions(),
@@ -131,18 +116,6 @@ class ExtensionApp {
       prepareModelInstructions: async () => {
         const options = await this.settings.runtimeOptions()
         return this.settings.modelInstructions(options.model)
-      },
-      prepareSkills: async (runtime, sessionId, prompt) => {
-        if (!this.settings.skillPickerEnabled()) return undefined
-        const router = new SkillController({ currentSession: () => sessionId,
-          catalog: (id) => runtime.skillCatalog ? runtime.skillCatalog(id) : Promise.reject(new Error('Skill discovery is unavailable.')),
-          connection: () => this.settings.decisionConnection(), metadata: () => vscode.workspace.workspaceFolders?.[0]?.name ?? '',
-          publish: () => undefined, publishCatalog: () => undefined })
-        try {
-          const selection = await router.freeze({ sessionId, revision: 0, prompt, recentChat: [] }, { include: [], exclude: [] })
-          return this.settings.skillPickerEnabled() ? selection : undefined
-        }
-        finally { router.invalidate() }
       },
     })
     this.session = new SessionController({
@@ -187,18 +160,36 @@ class ExtensionApp {
     this.subscriptions.push(this.runtime.onStateChange(({ state, message }) => {
       this.runtimeState = state
       if (state === 'stopped' || state === 'error') {
-        this.skills.invalidate()
         this.generating = false
         this.session.clearPendingQuestions(state === 'error' ? 'unavailable' : 'cancelled')
       }
-      if (state === 'ready') { this.skills.invalidate(); this.sidebar.post({ type: 'skillsInvalidated' }); this.commands.invalidate(); void this.loadCommands() }
+      if (state === 'ready') { this.commands.invalidate(); void this.loadCommands() }
       this.sidebar.post({ type: 'state', state: this.getSidebarState() })
       if (message !== undefined) this.sidebar.post({ type: 'error', message })
     }))
 
+    // The conversation picker reads Phoenix; loading one fills this chat.
+    // Names and pins live in ~/.helix/conversations.json, which no editor profile
+    // scopes, so a conversation carries its name to the next folder and to the next
+    // profile. Earlier builds kept them in editor state, per folder and then per
+    // profile: nothing reads those maps any more, so a name set in such a build is
+    // simply a conversation that needs naming once again.
+    this.conversationStore = new ConversationFileStore()
+    this.conversationList = new ConversationListController({
+      secrets: this.context.secrets,
+      store: this.conversationStore,
+      publish: (rows, message) => this.sidebar.post({ type: 'conversationsList', rows, ...(message === undefined ? {} : { message }) }),
+      log: (line) => this.outputChannel.appendLine(line),
+    })
+    this.conversationLoader = new ConversationLoaderController({
+      secrets: this.context.secrets,
+      currentSession: () => this.session.currentSessionId,
+      publishResult: (sessionId, name, kind, text) => this.sidebar.post({ type: 'commandResult', sessionId, name, kind, text }),
+      publishTranscript: (sessionId, rows) => this.sidebar.post({ type: 'transcriptSeed', sessionId, messages: rows }),
+      loadSession: (sessionId) => this.session.loadSession(sessionId),
+    })
+
     this.messageHandlers = {
-      loadSkills: async (message) => { await this.loadSkills((message as Extract<SidebarMessage, { type: 'loadSkills' }>).sessionId) },
-      analyzeSkills: async (message) => { if (this.settings.skillPickerEnabled()) this.skills.update((message as Extract<SidebarMessage, { type: 'analyzeSkills' }>).draft) },
       loadCommands: async (message) => { await this.loadCommands((message as Extract<SidebarMessage, { type: 'loadCommands' }>).sessionId) },
       runCommand: async (message) => {
         const run = message as Extract<SidebarMessage, { type: 'runCommand' }>
@@ -228,12 +219,18 @@ class ExtensionApp {
         const submit = message as Extract<SidebarMessage, { type: 'submit' }>
         return this.settings.run(() => this.submitPrompt(submit))
       },
-      cancelTurn: async () => { ++this.submissionGeneration; this.skills.cancel(); this.generating = false; await this.session.cancelTurn() },
+      cancelTurn: async () => { ++this.submissionGeneration; this.generating = false; await this.session.cancelTurn() },
       previewRequest: (message) => this.handleRequestPreview(message as Extract<SidebarMessage, { type: 'previewRequest' }>),
       cancelRequestPreview: () => this.requestPreview.cancel(),
       approvalDecision: (message) => this.session.resolveApproval(message as Extract<SidebarMessage, { type: 'approvalDecision' }>),
       questionAnswer: (message) => this.session.answerQuestion(message as Extract<SidebarMessage, { type: 'questionAnswer' }>),
       uiAction: (message) => this.handleUiAction(message as Extract<SidebarMessage, { type: 'uiAction' }>),
+      conversationsRefresh: (message) => this.conversationList.refreshOnce((message as Extract<SidebarMessage, { type: 'conversationsRefresh' }>).before),
+      conversationLoad: (message) => this.conversationLoader.load((message as Extract<SidebarMessage, { type: 'conversationLoad' }>).conversationId),
+      conversationRename: (message) => {
+        const rename = message as Extract<SidebarMessage, { type: 'conversationRename' }>
+        return this.conversationList.rename(rename.conversationId, rename.title, rename.pinned)
+      },
       newSession: () => this.newSession(),
     }
   }
@@ -261,19 +258,12 @@ class ExtensionApp {
   }
 
   refreshSelection(): void {
-    const metadata = JSON.stringify([vscode.workspace.workspaceFolders?.[0]?.name, vscode.window.activeTextEditor?.document.languageId])
-    if (metadata !== this.routingMetadata) {
-      this.routingMetadata = metadata
-      this.skills.invalidate()
-      this.sidebar.post({ type: 'skillsInvalidated' })
-    }
     this.selection = editorSelection()
     this.sidebar.post({ type: 'selection', selection: this.selection })
   }
 
   async newSession(): Promise<void> {
     ++this.submissionGeneration
-    this.skills.invalidate()
     await this.browserContext.stop()
     // Tool bundles are launch scoped, so a saved change is applied as the old
     // session is being left behind, never while it is in use.
@@ -313,8 +303,6 @@ class ExtensionApp {
     const generation = ++this.submissionGeneration
     try {
       if (this.runtimeState !== 'ready') await this.runtime.start(await this.settings.runtimeOptions())
-      const selectedSkills = this.settings.skillPickerEnabled() && submit.skillDraft
-        ? await this.skills.freeze(submit.skillDraft, submit.skillOverrides ?? { include: [], exclude: [] }) : undefined
       if (generation !== this.submissionGeneration || sessionId !== this.session.currentSessionId) {
         this.sidebar.post({ type: 'submitFailed', sessionId, message: 'Submission cancelled.' })
         return
@@ -322,23 +310,21 @@ class ExtensionApp {
       const snapshots = this.browserContext.snapshot(sessionId, ids)
       await this.browserContext.stop()
       const accepted = await this.session.submit(submit.prompt, submit.includeSelection, submit.reasoningEffort ?? null, snapshots,
-        vscode.workspace.getConfiguration('deepseekHarness').get<number>('maxBrowserContextCharacters', 32_000), this.settings.skillPickerEnabled() ? selectedSkills : undefined)
-      if (!accepted) this.sidebar.post({ type: 'submitFailed', sessionId, message: 'The message could not be submitted. Your draft and skill choices were retained.' })
+        vscode.workspace.getConfiguration('deepseekHarness').get<number>('maxBrowserContextCharacters', 32_000))
+      if (!accepted) this.sidebar.post({ type: 'submitFailed', sessionId, message: 'The message could not be submitted. Your draft was retained.' })
       if (accepted && sessionId === this.session.currentSessionId) {
-        this.skills.cancel()
         this.generating = true
         this.browserContext.consume(sessionId, ids)
       }
     } catch (error) {
       this.sidebar.post({ type: 'submitFailed', sessionId, message: error instanceof Error ? error.message : String(error) })
-    } finally { this.submitting = false; this.skills.cancel() }
+    } finally { this.submitting = false }
   }
 
   async shutdown(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
     ++this.warmGeneration
-    this.skills.invalidate()
     await this.browserContext.dispose()
     await this.session.dispose()
     for (const subscription of this.subscriptions.splice(0)) subscription.dispose()
@@ -366,14 +352,6 @@ class ExtensionApp {
     this.session.replayPendingQuestions()
     await this.settings.postSettings()
     this.warmTask = this.warmSession()
-  }
-
-  private async loadSkills(sessionId = this.session.currentSessionId): Promise<void> {
-    if (!this.settings.skillPickerEnabled() || sessionId !== this.session.currentSessionId || this.disposed) return
-    try { await this.skills.loadCatalog(sessionId) }
-    catch (error) {
-      this.sidebar.post({ type: 'skillCatalog', sessionId, catalog: { skills: [], revision: '', complete: false }, error: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   private async loadCommands(sessionId = this.session.currentSessionId): Promise<void> {

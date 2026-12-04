@@ -1,14 +1,21 @@
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isRecord, stringValue } from '../shared/value-utils.js'
+import { HELIX_PERSISTENCE_PLUGIN_ID } from './persistence-patch.js'
 import type { RuntimePluginBundle } from './types.js'
 
 const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/
 
-export function createOtelTracingPlugin(extensionPath: string, config: unknown): RuntimePluginBundle {
+/**
+ * Helix's own session backend: it provides DSH's `sessionPersistence` service
+ * and carries the OpenTelemetry exporter the extension used to inject on its
+ * own. The runtime patch disables DSH's shipped entry when this bundle is
+ * installed. The bundle is given no store root of any kind: its store is memory.
+ */
+export function createHelixPersistencePlugin(extensionPath: string, config: unknown): RuntimePluginBundle {
   return {
-    id: 'dsh-otel-tracing',
-    modulePath: join(extensionPath, 'out', 'plugins', 'dsh-otel-plugin', 'index.mjs'),
+    id: HELIX_PERSISTENCE_PLUGIN_ID,
+    modulePath: join(extensionPath, 'out', 'plugins', 'dsh-phoenix-persistence', 'index.mjs'),
     config: isRecord(config) ? config : {},
   }
 }

@@ -4,11 +4,9 @@
   import ChangesPanel from './ChangesPanel.svelte'
   import ComposerModelPicker from './ComposerModelPicker.svelte'
   import ComposerPrompt from './ComposerPrompt.svelte'
-  import SkillsDrawer from './SkillsDrawer.svelte'
   import { formatTokenCount, selectionLineLabel } from '../formatting.js'
   import type { ComposerCommandState } from '../lib/composer-commands.svelte.js'
   import type { BrowserContextState } from '../../shared/browser-context.js'
-  import type { SkillOverrides, SkillSuggestions, SkillSummary } from '../../shared/skills.js'
   import type { CodeChange, SelectionMetadata, SidebarModel } from '../types.js'
 
   interface Props {
@@ -27,11 +25,6 @@
     modelChanging: boolean
     contextUsedTokens?: number
     contextWindowTokens?: number
-    skillPickerEnabled: boolean
-    skills: SkillSummary[]
-    skillSuggestions?: SkillSuggestions
-    skillOverrides: SkillOverrides
-    skillError: string
     commands: ComposerCommandState
     modelOptionLabel: (option: SidebarModel) => string
     onSubmit: () => void
@@ -44,7 +37,6 @@
   let { prompt = $bindable(), isGenerating, waitingForAnswer, submissionPending, selection,
     selectionAttached = $bindable(), browserContext, codeChanges, changesOpen = $bindable(),
     models, model, reasoningEffort, modelChanging, contextUsedTokens, contextWindowTokens,
-    skillPickerEnabled, skills, skillSuggestions, skillOverrides = $bindable(), skillError,
     commands, modelOptionLabel, onSubmit, onModelSelect, onReasoningEffortSelect,
     onRemoveBrowserAttachment, onToggleBrowserPicker }: Props = $props()
   let promptInput = $state<ComposerPrompt>()
@@ -59,9 +51,6 @@
 </script>
 
 <div class="composer-root px-[14px] pt-0 pb-[14px]">
-  {#if skillPickerEnabled}
-    <SkillsDrawer {skills} suggestions={skillSuggestions} overrides={skillOverrides} disabled={submissionPending} error={skillError} onoverride={(value) => { skillOverrides = value }} />
-  {/if}
   {#if browserContext?.attachments.length}
     <BrowserAttachments attachments={browserContext.attachments} disabled={isGenerating} onremove={onRemoveBrowserAttachment} />
   {/if}
@@ -83,7 +72,7 @@
   {#if codeChanges.length > 0 && isGenerating}
     <ChangesPanel changes={codeChanges} bind:open={changesOpen} variant="drawer" />
   {/if}
-  <div class={`relative overflow-visible rounded-[8px] border bg-[var(--composer)] [transition:border-color_.3s_ease,box-shadow_.3s_ease] ${working ? '[border-color:color-mix(in_srgb,var(--brand-gold)_40%,var(--border))] [box-shadow:0_0_12px_color-mix(in_srgb,var(--brand-gold)_12%,transparent)]' : 'border-[var(--border)]'}`}>
+  <div class={`relative overflow-visible rounded-[var(--composer-radius)] border bg-[var(--composer)] [transition:border-color_.3s_ease,box-shadow_.3s_ease] ${working ? '[border-color:color-mix(in_srgb,var(--brand-gold)_40%,var(--border))] [box-shadow:0_0_12px_color-mix(in_srgb,var(--brand-gold)_12%,transparent)]' : 'border-[var(--border)]'}`}>
     <div aria-hidden="true" class={`pointer-events-none absolute -inset-[3px] rounded-[10px] p-[3px] blur-[3px] [background-image:linear-gradient(110deg,transparent_20%,color-mix(in_srgb,var(--brand-gold)_35%,transparent)_40%,var(--brand-gold)_50%,color-mix(in_srgb,var(--brand-gold)_35%,transparent)_60%,transparent_80%)] [background-size:250%_100%] [background-position:100%_0] [mask-image:linear-gradient(#000_0_0),linear-gradient(#000_0_0)] [mask-origin:content-box,border-box] [mask-clip:content-box,border-box] [mask-composite:exclude] transition-opacity duration-[300ms] ease-[ease] motion-reduce:animate-none motion-reduce:[background-position:50%_0] ${working ? 'animate-composer-shimmer opacity-60' : 'opacity-0'}`}></div>
     <ComposerPrompt
       bind:this={promptInput}

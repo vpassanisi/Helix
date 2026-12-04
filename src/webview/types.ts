@@ -1,4 +1,3 @@
-import { isDecisionSettings, isSkillDraft, isSkillOverrides, type DecisionSettings, type SkillCatalog, type SkillDraft, type SkillOverrides, type SkillSuggestions } from '../shared/skills.js'
 import type { RequestPreviewResult } from '../runtime/control-protocol.js'
 import type { BinaryThinkingMode, ChatTemplateValue, ReasoningFormat } from '../runtime/model-catalog.js'
 import type { BrowserContextState } from '../shared/browser-context.js'
@@ -10,13 +9,55 @@ import type { CompactionEntry } from '../shared/compaction-history.js'
 import type { CommandCatalog } from '../shared/commands.js'
 import type { CodeChange, CodeChangeKind } from '../shared/code-changes.js'
 import type { ToolPresentation } from '../shared/tool-presentation.js'
+import type { ConversationSummary } from './lib/conversation-rows.js'
+import type { TranscriptRow } from '../shared/phoenix-reconstruct.js'
 export type { RequestPreviewResult } from '../runtime/control-protocol.js'
 export type { CodeChange, CodeChangeKind }
 export type { ToolPresentation, ToolPresentationCard, ToolPresentationKind } from '../shared/tool-presentation.js'
+export type { ConversationSummary, ConversationTitleSource } from './lib/conversation-rows.js'
+
+/**
+ * The Masthead conversation picker: the rows to draw and what each control means.
+ *
+ * Every action is a callback. The component draws and reports, and the owner of
+ * the state decides what a click does, so a data source attaches to the picker
+ * without the picker knowing anything about it.
+ */
+export interface ConversationPickerProps {
+  /** The trigger's label: the conversation on screen, or `New conversation`. */
+  label: string
+  /** Rows the filter leaves, in the order to show them. */
+  rows: ConversationSummary[]
+  open: boolean
+  query: string
+  /** The row whose title is being edited. */
+  editingId: string | undefined
+  loading: boolean
+  /** True once a read has answered, so an empty list reads as empty and not as unread. */
+  loaded: boolean
+  /** What the panel says about the list, `undefined` for nothing to say. */
+  message: string | undefined
+  /** The conversation the composer shows, which is the row marked. */
+  activeConversationId: string
+  /**
+   * The conversation being restored, `undefined` when nothing is. The trigger
+   * spins, and that row spins, while the Host reads it from Phoenix.
+   */
+  loadingId: string | undefined
+  onNewSession: () => void
+  onToggle: () => void
+  onClose: () => void
+  onQueryChange: (query: string) => void
+  onRefresh: () => void
+  onLoad: (conversationId: string) => void
+  onRename: (conversationId: string, title: string, pinned?: boolean) => void
+  onStartRename: (conversationId: string) => void
+  onCancelRename: () => void
+}
 
 export type RuntimeState = 'stopped' | 'starting' | 'ready' | 'error'
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
-export type SettingsPage = 'connection' | 'models' | 'tools' | 'mcp' | 'preview' | 'about'
+export type SettingsPage = 'connection' | 'models' | 'tools' | 'mcp' | 'tracing' | 'preview' | 'about'
 
 export interface ApprovalView {
   requestId: string
@@ -41,7 +82,12 @@ export interface ToolCallView {
   question?: UserQuestionView
 }
 
-export type ChatRole = 'user' | 'assistant' | 'reasoning' | 'activity' | 'tool' | 'compaction' | 'changes' | 'divider' | 'ui'
+/**
+ * `history` is the marker for a conversation read back from Phoenix. The
+ * `CompactionCard`'s `history` variant draws it, grey, with the loader's report
+ * on the lines below the rule.
+ */
+export type ChatRole = 'user' | 'assistant' | 'reasoning' | 'activity' | 'tool' | 'compaction' | 'changes' | 'divider' | 'ui' | 'history'
 
 export interface ChatMessage {
   id: number
@@ -78,8 +124,6 @@ export interface SidebarSettings {
   baseUrl: string
   dshHome: string
   apiKeyConfigured: boolean
-  skillPickerEnabled?: boolean
-  decisions?: DecisionSettings & { apiKeyConfigured: boolean }
   sandboxMode: SandboxMode
   tracing?: OtelTracingSettings
   mcpServers: SidebarMcpServerSetting[]
@@ -160,8 +204,6 @@ export interface ModelDraft extends SidebarModel {
 }
 
 export type SidebarMessage =
-  | { type: 'loadSkills'; sessionId: string }
-  | { type: 'analyzeSkills'; draft: SkillDraft }
   | { type: 'loadCommands'; sessionId: string }
   | { type: 'runCommand'; sessionId: string; name: string; args: string }
   | { type: 'ready' }
@@ -172,18 +214,18 @@ export type SidebarMessage =
       baseUrl: string
       apiKey?: string
       clearApiKey: boolean
-      decisions?: DecisionSettings
-      decisionsApiKey?: string
-      clearDecisionsApiKey?: boolean
       sandboxMode: SandboxMode
       tracing?: OtelTracingSettings
     }
   | { type: 'saveMcpServers'; mcpServers: SidebarMcpServer[] }
   | { type: 'saveTools'; disabledToolBundles: string[] }
-  | { type: 'submit'; prompt: string; includeSelection: boolean; reasoningEffort?: string | null; sessionId?: string; browserAttachmentIds?: string[]; skillDraft?: SkillDraft; skillOverrides?: SkillOverrides }
+  | { type: 'submit'; prompt: string; includeSelection: boolean; reasoningEffort?: string | null; sessionId?: string; browserAttachmentIds?: string[] }
   | { type: 'toggleBrowserPicker' }
   | { type: 'removeBrowserAttachment'; sessionId: string; id: string }
   | { type: 'newSession' }
+  | { type: 'conversationsRefresh'; before?: string }
+  | { type: 'conversationLoad'; conversationId: string }
+  | { type: 'conversationRename'; conversationId: string; title: string; pinned?: boolean }
   | { type: 'refreshModels' }
   | { type: 'loadModelCatalog' }
   | { type: 'saveModelCatalog'; models: ModelDraft[] }
@@ -201,11 +243,10 @@ export interface WebviewApi {
 }
 
 export type IncomingMessage =
-  | { type: 'skillsInvalidated' }
-  | { type: 'skillCatalog'; sessionId: string; catalog: SkillCatalog; error?: string }
-  | { type: 'skillSuggestions'; suggestions: SkillSuggestions }
   | { type: 'commandCatalog'; sessionId: string; catalog: CommandCatalog; error?: string }
   | { type: 'commandResult'; sessionId: string; name: string; kind: 'success' | 'error'; text?: string }
+  | { type: 'conversationsList'; rows: ConversationSummary[]; message?: string }
+  | { type: 'transcriptSeed'; sessionId: string; messages: TranscriptRow[] }
   | { type: 'submitFailed'; sessionId: string; message: string }
   | { type: 'questionRequest'; request: PendingUserQuestion }
   | { type: 'questionResolved'; sessionId: string; requestId: string; status: 'answered' | 'cancelled' | 'unavailable'; answer?: UserQuestionAnswer }

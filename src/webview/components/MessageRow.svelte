@@ -6,6 +6,7 @@
   import ThinkingCard from './ThinkingCard.svelte'
   import ToolCallCard from './ToolCallCard.svelte'
   import UserQuestionCard from './UserQuestionCard.svelte'
+  import UserMessageBody from './UserMessageBody.svelte'
   import GenUiCard from './GenUiCard.svelte'
   import { renderMarkdown } from '../markdown.js'
   import { selectionLineLabel } from '../formatting.js'
@@ -51,7 +52,7 @@
         ? '[overflow-wrap:anywhere]'
         : 'whitespace-pre-wrap [overflow-wrap:anywhere] leading-[1.5]',
       message.role === 'user'
-        ? 'ml-[33.3333%] border border-[var(--border)] rounded-lg bg-[var(--composer)] px-2.5 py-[9px]'
+        ? 'ml-[33.3333%] border border-[var(--border)] rounded-[var(--composer-radius)] bg-[var(--composer)] px-2.5 py-[9px]'
         : message.role === 'assistant' ? 'px-2.5' : '',
     ].filter(Boolean).join(' '),
   )
@@ -62,7 +63,7 @@
   /** A context chip above a user line, hugging the line's left offset. */
   const contextClass =
     'flex w-fit min-w-0 max-w-[66.6667%] items-center gap-1.5 ml-[33.3333%] mb-[5px] px-2 py-[5px] ' +
-    'border border-[var(--border)] rounded-[var(--radius)] text-[var(--muted-foreground)] bg-[var(--composer)] text-[10px]'
+    'border border-[var(--border)] rounded-[var(--composer-radius)] text-[var(--muted-foreground)] bg-[var(--composer)] text-[10px]'
   const contextFileClass = 'min-w-0 overflow-hidden text-ellipsis text-[#cfcfcf] whitespace-nowrap'
   const contextLinesClass = 'flex-none text-[#8f8f8f] whitespace-nowrap'
 </script>
@@ -75,6 +76,8 @@
       <ModeRule label={message.text} />
     {:else if message.role === 'compaction' && message.compaction}
       <CompactionCard entry={message.compaction} subagent={message.compaction.sessionId !== activeSessionId} />
+    {:else if message.role === 'history'}
+      <CompactionCard variant="history" label={message.label} detail={message.text} open={message.panelOpen ?? false} />
     {:else if message.role === 'reasoning'}
       <ThinkingCard label={message.label} text={message.text} active={thinking} />
     {:else if message.role === 'ui' && message.ui}
@@ -103,6 +106,8 @@
         <div class={`${bodyClass} ${markdownClass}`}>{@html renderMarkdown(message.text)}</div>
       {:else if message.role === 'user' && message.html}
         <div class={bodyClass}>{@html message.html}</div>
+      {:else if message.role === 'user'}
+        <UserMessageBody {message} boxClass={bodyClass} />
       {:else}
         <div class={bodyClass}>{message.text}</div>
       {/if}

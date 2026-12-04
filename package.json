@@ -2,7 +2,7 @@
   "name": "helix-vscode",
   "displayName": "Helix",
   "description": "A VS Code sidebar Webview UI for Helix.",
-  "version": "0.0.217",
+  "version": "0.0.334",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -161,7 +161,6 @@
             "captureResponses": false,
             "captureToolArguments": false,
             "maxContentLength": 8192,
-            "inputMessagesMode": "full",
             "maxSpansBetweenResyncs": 16,
             "resyncOn": [
               "exportGap",
@@ -238,19 +237,6 @@
               "maximum": 65536,
               "default": 8192,
               "description": "Maximum serialized length of each captured content attribute."
-            },
-            "inputMessagesMode": {
-              "type": "string",
-              "enum": [
-                "full",
-                "refs"
-              ],
-              "default": "full",
-              "markdownDescription": "Shape of the model input capture. The refs mode publishes each message once under a short content hash, and leaves `gen_ai.input.messages` unset: a consumer rebuilds the context from the refs.",
-              "enumDescriptions": [
-                "Repeat the captured context on every span. The shipped behaviour.",
-                "Leave the attribute off. The `dsh.refs.input.*` attributes carry the context, and a ref resolver rebuilds the prompt."
-              ]
             },
             "maxSpansBetweenResyncs": {
               "type": "integer",
@@ -386,54 +372,6 @@
           "minimum": 1000,
           "maximum": 1000000,
           "description": "Maximum HTML and CSS characters sent across browser element attachments per prompt."
-        },
-        "deepseekHarness.experimentalSkillPicker": {
-          "type": "boolean",
-          "default": false,
-          "tags": [
-            "experimental"
-          ],
-          "description": "Enable the experimental Skills drawer and decisions connection controls. When off, skill routing and preloading are disabled; the agent can still discover and load skills normally."
-        },
-        "deepseekHarness.decisions": {
-          "type": "object",
-          "default": {
-            "enabled": false,
-            "useMainConnection": true,
-            "format": "typesafe",
-            "baseUrl": "",
-            "model": ""
-          },
-          "description": "Automatic skill-selection decisions connection. Configure it in the sidebar connection settings.",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "useMainConnection": {
-              "type": "boolean"
-            },
-            "format": {
-              "type": "string",
-              "enum": [
-                "typesafe",
-                "openai"
-              ]
-            },
-            "baseUrl": {
-              "type": "string"
-            },
-            "model": {
-              "type": "string"
-            }
-          }
-        },
-        "deepseekHarness.skillSelectionThreshold": {
-          "type": "number",
-          "default": 0.75,
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Minimum yes probability for automatic skill selection. Tune for your decisions model."
         }
       }
     }
@@ -442,11 +380,13 @@
     "clean": "node scripts/clean-output.mjs",
     "compile": "npm run clean && npm run build:webview && npm run build:plugins && tsc -p .",
     "build:webview": "vite build --config vite.webview.config.ts",
-    "build:plugins": "tsdown plugins/dsh-otel-plugin/src/index.ts --format esm --out-dir out/plugins/dsh-otel-plugin --clean",
+    "build:plugins": "npm run build:plugins:phoenix",
+    "build:plugins:phoenix": "tsdown plugins/dsh-phoenix-persistence/src/index.ts --format esm --out-dir out/plugins/dsh-phoenix-persistence --clean --deps.never-bundle @deepseek-ai/cordis --deps.never-bundle @deepseek-ai/schemastery --deps.never-bundle @deepseek-ai/dsh-session --deps.never-bundle @deepseek-ai/dsh-llm --deps.never-bundle @deepseek-ai/dsh-session-persistence --deps.never-bundle @deepseek-ai/dsh-session-persistence-jsonl",
+    "test:plugins": "npm run build:plugins:phoenix && node --test plugins/dsh-phoenix-persistence/test/*.test.mjs",
     "check:webview": "svelte-check --tsconfig ./tsconfig.webview.json",
     "watch:webview": "vite build --watch --config vite.webview.config.ts",
     "watch": "tsc -p . --watch",
-    "test": "tsc -p . && node --test out/test/*.test.js",
+    "test": "tsc -p . && tsc -p tsconfig.plugins.json && node --test out/test/*.test.js && npm run test:plugins",
     "package": "npm run compile && node scripts/package-extension.mjs",
     "storybook": "storybook dev -p 6006 --host 127.0.0.1 --no-open --disable-telemetry",
     "build-storybook": "storybook build --disable-telemetry",
@@ -456,10 +396,13 @@
     "@deepseek-ai/cordis": "~4.0.5",
     "@deepseek-ai/dsh": "0.2.1-rc.2",
     "@deepseek-ai/dsh-attachment": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
     "@deepseek-ai/dsh-llm-deepseek": "0.2.1-rc.2",
     "@deepseek-ai/dsh-sdk-client": "0.2.1-rc.2",
     "@deepseek-ai/dsh-sdk-protocol": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-skill": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-session": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-session-persistence": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.1-rc.2",
     "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2",
     "@deepseek-ai/schemastery": "~3.18.5",
     "@grpc/grpc-js": "^1.14.3",

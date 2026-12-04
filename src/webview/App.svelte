@@ -5,17 +5,19 @@
   import Masthead from './components/Masthead.svelte'
   import Transcript from './components/Transcript.svelte'
   import SettingsView from './components/SettingsView.svelte'
+  import SettingsActions from './components/SettingsActions.svelte'
   import ModelsSettings from './components/ModelsSettings.svelte'
   import McpSettings from './components/McpSettings.svelte'
   import ToolsSettings from './components/ToolsSettings.svelte'
+  import TracingSettings from './components/TracingSettings.svelte'
   import RequestPreviewPanel from './components/RequestPreviewPanel.svelte'
   import Composer from './components/Composer.svelte'
   import { ChatTranscript } from './lib/chat-transcript.svelte.js'
   import { SettingsPageState } from './lib/settings-page.svelte.js'
   import { ModelCatalogState } from './lib/model-catalog.svelte.js'
   import { ComposerModelState } from './lib/composer-model.svelte.js'
-  import { SkillRoutingState } from './lib/skill-routing.svelte.js'
   import { ComposerCommandState } from './lib/composer-commands.svelte.js'
+  import { ConversationPickerState } from './lib/conversation-picker.svelte.js'
   import { RequestPreviewState } from './lib/request-preview.svelte.js'
   import { ToolBundlesState } from './lib/tool-bundles-state.svelte.js'
   import { SessionState } from './lib/session-state.svelte.js'
@@ -46,26 +48,24 @@
   const composerModel = new ComposerModelState((modelId) => catalog.find(modelId))
   const preview = new RequestPreviewState((message) => post(message))
   const tools = new ToolBundlesState()
-  const routing = new SkillRoutingState(
-    (message) => post(message),
-    () => ({
-      enabled: session.skillPickerEnabled,
-      sessionId: session.activeSessionId,
-      isGenerating: session.isGenerating,
-      hasPendingSubmission: session.hasPendingSubmission,
-      prompt: session.prompt,
-      decisions: session.settings?.decisions,
-      languageId: session.selection?.languageId,
-    }),
-    () => transcript.chatTurns(),
-  )
-  routing.start()
-  routing.watch()
   const commands = new ComposerCommandState((message) => post(message), () => session.activeSessionId)
   commands.start()
-  const handleMessage = createMessageRouter({ post, state: session, transcript, settingsState, catalog, composerModel, routing, preview, tools, commands })
+  /**
+   * The Masthead conversation picker, with Phoenix behind it.
+   *
+   * The panel draws the rows it is given, filters them, renames a row, and
+   * reports a pick. `onRefresh`, `onLoad`, and `onRename` are the seam: the Host
+   * answers each one, and the panel knows nothing about Phoenix. Opening the
+   * picker reads the list once, through `refresh`, which is the only sender of
+   * that request.
+   */
+  const conversations = new ConversationPickerState()
+  conversations.onRefresh = () => post({ type: 'conversationsRefresh' })
+  conversations.onLoad = (conversationId) => post({ type: 'conversationLoad', conversationId })
+  conversations.onRename = (conversationId, title, pinned) => post({ type: 'conversationRename', conversationId, title, ...(pinned === undefined ? {} : { pinned }) })
+  $effect(() => { conversations.setActiveConversationId(session.activeSessionId) })
+  const handleMessage = createMessageRouter({ post, state: session, transcript, settingsState, catalog, composerModel, preview, tools, commands, conversations })
   let composer = $state<{ focus: () => void }>()
-  const skillPickerEnabled = $derived(session.skillPickerEnabled)
 
   onMount(() => {
     const listener = (event: MessageEvent<IncomingMessage>) => handleMessage(event.data)
@@ -87,7 +87,6 @@
       transcript.finishThinking()
       transcript.interruptCompaction()
       session.waitingForFirstResponse = false
-      routing.resetForTurn()
       post({ type: 'cancelTurn' })
       return
     }
@@ -107,7 +106,6 @@
       session.changesOpen = false
     }
 
-    const routingDraft = routing.draft(session.activeSessionId, text)
     const attachedSelection = session.selectionAttached ? session.selection : undefined
     const browserAttachments = session.browserContext?.attachments ?? []
     const userId = transcript.appendMessage('user', 'You', text, attachedSelection, browserAttachments.map((attachment) => attachment.label))
@@ -121,8 +119,6 @@
       reasoningEffort: composerModel.reasoningEffort,
       sessionId: session.activeSessionId,
       browserAttachmentIds: browserAttachments.map((attachment) => attachment.id),
-      ...(skillPickerEnabled ? { skillDraft: routingDraft,
-        skillOverrides: { include: [...routing.overrides.include], exclude: [...routing.overrides.exclude] } } : {}),
     })
     session.selectionAttached = true
     void tick().then(() => composer?.focus())
@@ -229,7 +225,6 @@
   function sendPromptFromCard(text: string): void {
     transcript.finishThinking()
     transcript.interruptCompaction()
-    routing.resetForTurn()
     session.waitingForFirstResponse = true
     const userId = transcript.appendMessage('user', 'You', text)
     session.pendingSubmission = { text, userId }
@@ -246,6 +241,9 @@
   function openSettings(page: SettingsPage): void {
     if (settingsState.page !== undefined && settingsState.page !== page) resetSettingsPageDrafts(settingsState.page)
     settingsState.open(page)
+    // The picker is part of the chat, and a page change leaves the chat. Close its
+    // panel, so it does not reappear on the way back to the conversation.
+    conversations.close()
     post({ type: 'openSettings' })
     if (page === 'models') {
       catalog.beginLoad()
@@ -261,6 +259,38 @@
     if (page === 'tools') tools.reset()
   }
 
+  /** The header's Discard: the page drops its drafts and goes back to the saved state. */
+  function discardSettingsPage(): void {
+    const page = settingsState.page
+    if (page === undefined) return
+    resetSettingsPageDrafts(page)
+    settingsState.setStatus('', '')
+  }
+
+  /**
+   * The header's Save and Discard, beside the page's name. Each page answers with
+   * its own busy flag and its own dirty check, so Save is enabled only where a
+   * save would write something. About and the Request Previewer have no drafts,
+   * so they get no header actions at all.
+   */
+  const settingsActions = $derived.by((): {
+    saveLabel: string
+    busyLabel: string
+    busy: boolean
+    dirty: boolean
+    onSave: () => void
+    onDiscard: () => void
+  } | undefined => {
+    const page = settingsState.page
+    const discard = discardSettingsPage
+    if (page === 'models') return { saveLabel: 'Save models', busyLabel: 'Saving…', busy: catalog.catalogSaving, dirty: catalog.dirty, onSave: saveModelCatalog, onDiscard: discard }
+    if (page === 'tools') return { saveLabel: 'Save tools', busyLabel: 'Saving…', busy: tools.saving, dirty: tools.dirty, onSave: saveTools, onDiscard: discard }
+    if (page === 'mcp') return { saveLabel: 'Save MCP servers', busyLabel: 'Applying…', busy: settingsState.mcpSaving, dirty: settingsState.dirty(page, session.settings), onSave: saveMcpServers, onDiscard: discard }
+    if (page === 'connection') return { saveLabel: 'Save connection settings', busyLabel: 'Applying…', busy: settingsState.restarting, dirty: settingsState.dirty(page, session.settings), onSave: saveSettings, onDiscard: discard }
+    if (page === 'tracing') return { saveLabel: 'Save tracing settings', busyLabel: 'Applying…', busy: settingsState.restarting, dirty: settingsState.dirty(page, session.settings), onSave: saveSettings, onDiscard: discard }
+    return undefined
+  })
+
   function closeSettings(): void {
     if (settingsState.page !== undefined) resetSettingsPageDrafts(settingsState.page)
     settingsState.close()
@@ -269,7 +299,7 @@
   function saveSettings(): void {
     settingsState.beginSave()
     try {
-      post(settingsState.buildSaveMessage(skillPickerEnabled))
+      post(settingsState.buildSaveMessage())
     } catch (error) {
       settingsState.saveRejected(error instanceof Error ? error.message : String(error))
     }
@@ -291,13 +321,39 @@
       settingsState.setStatus(tools.saveRejected(reason), 'warning')
     }
   }
+  /**
+   * The header's picker, only for the chat. It names the conversation the chat
+   * shows, and a settings page has its own subject, so on one the header carries
+   * no picker. `Masthead` draws just the title and the settings control then.
+   */
+  const chatPicker = $derived(settingsState.page === undefined ? {
+    label: conversations.label,
+    rows: conversations.visible,
+    open: conversations.open,
+    query: conversations.query,
+    editingId: conversations.editingId,
+    loading: conversations.loading,
+    loaded: conversations.loaded,
+    message: conversations.message,
+    activeConversationId: conversations.activeConversationId,
+    loadingId: conversations.loadingId,
+    onNewSession: () => startNewSession(),
+    onToggle: () => conversations.toggle(),
+    onClose: () => conversations.close(),
+    onQueryChange: (query: string) => { conversations.query = query },
+    onRefresh: () => conversations.refresh(),
+    onLoad: (conversationId: string) => conversations.load(conversationId),
+    onRename: (conversationId: string, title: string, pinned?: boolean) => conversations.rename(conversationId, title, pinned),
+    onStartRename: (conversationId: string) => conversations.startRename(conversationId),
+    onCancelRename: () => conversations.cancelRename(),
+  } : undefined)
 
 </script>
 
 <main class="flex h-full min-h-full flex-col bg-[var(--background)]">
   <Masthead
-    onNewSession={startNewSession}
     onOpenSettings={openSettings}
+    conversation={chatPicker}
   />
 
   {#if settingsState.page}
@@ -307,6 +363,11 @@
       tone={settingsState.tone}
       onClose={closeSettings}
     >
+      {#snippet actions()}
+        {#if settingsActions !== undefined}
+          <SettingsActions {...settingsActions} />
+        {/if}
+      {/snippet}
       {#if settingsState.page === 'about'}
         <AboutSettings info={session.extensionInfo} />
       {:else if settingsState.page === 'connection'}
@@ -316,14 +377,9 @@
           bind:apiKey={settingsState.apiKey}
           bind:clearApiKey={settingsState.clearApiKey}
           bind:sandboxMode={settingsState.sandboxMode}
-          bind:tracing={settingsState.tracing}
-          bind:decisions={settingsState.decisions}
-          bind:decisionApiKey={settingsState.decisionsApiKey}
-          bind:clearDecisionApiKey={settingsState.clearDecisionsApiKey}
           apiKeyConfigured={session.settings?.apiKeyConfigured ?? false}
-          decisionKeyConfigured={session.settings?.decisions?.apiKeyConfigured ?? false}
-          {skillPickerEnabled}
           settingsRestarting={settingsState.restarting}
+          dirty={settingsState.dirty(settingsState.page, session.settings)}
           onSave={saveSettings}
           onStatus={(text, tone) => settingsState.setStatus(text, tone)}
         />
@@ -336,26 +392,33 @@
           modelCatalogLoading={catalog.catalogLoading}
           modelCatalogSaving={catalog.catalogSaving}
           modelCatalogError={catalog.catalogError}
+          dirty={catalog.dirty}
           {modelOptionLabel}
           onAddModel={handleAddDiscoveredModel}
           onRefreshModels={refreshModels}
-          onSaveModels={saveModelCatalog}
           onStatus={(text, tone) => settingsState.setStatus(text, tone)}
         />
       {:else if settingsState.page === 'tools'}
         <ToolsSettings
           bind:disabled={tools.disabled}
-          saved={tools.saved}
           saving={tools.saving}
+          dirty={tools.dirty}
           onSave={saveTools}
-          onDiscard={() => tools.reset()}
         />
       {:else if settingsState.page === 'mcp'}
         <McpSettings
           bind:mcpServers={settingsState.mcpServers}
           mcpSaving={settingsState.mcpSaving}
           settingsRestarting={settingsState.restarting}
+          dirty={settingsState.dirty(settingsState.page, session.settings)}
           onSave={saveMcpServers}
+        />
+      {:else if settingsState.page === 'tracing'}
+        <TracingSettings
+          bind:tracing={settingsState.tracing}
+          settingsRestarting={settingsState.restarting}
+          dirty={settingsState.dirty(settingsState.page, session.settings)}
+          onSave={saveSettings}
         />
       {:else}
         <RequestPreviewPanel
@@ -387,7 +450,6 @@
         bind:prompt={session.prompt}
         bind:selectionAttached={session.selectionAttached}
         bind:changesOpen={session.changesOpen}
-        bind:skillOverrides={routing.overrides}
         isGenerating={session.isGenerating}
         waitingForAnswer={transcript.waitingForAnswer}
         submissionPending={Boolean(session.pendingSubmission)}
@@ -400,10 +462,6 @@
         modelChanging={composerModel.changing}
         contextUsedTokens={composerModel.contextUsed}
         contextWindowTokens={composerModel.contextWindow}
-        {skillPickerEnabled}
-        skills={routing.catalog.skills}
-        skillSuggestions={routing.suggestions}
-        skillError={routing.error}
         {commands}
         {modelOptionLabel}
         onSubmit={submit}

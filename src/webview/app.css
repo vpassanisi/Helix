@@ -11,6 +11,7 @@
 @import "basecoat-css/components/command.css";
 @import "basecoat-css/components/kbd.css";
 @import "basecoat-css/components/tooltip.css";
+@import "basecoat-css/components/accordion.css";
 @import "./theme.css";
 
 :root {
@@ -102,7 +103,7 @@ input:focus-visible, textarea:focus-visible, summary:focus-visible {
   a { color: #d5d5d5; text-decoration: underline; text-decoration-color: #666; text-underline-offset: 3px; }
   a:hover { color: var(--foreground); text-decoration-color: #aaa; }
   code { padding: 2px 4px; border: 1px solid #303840; border-radius: 4px; color: #e2e2e2; background: var(--secondary); font-family: var(--vscode-editor-font-family, monospace); font-size: .92em; }
-  pre { max-width: 100%; margin: 8px 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: #0b0b0b; }
+  pre { max-width: 100%; margin: 8px 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--composer-radius); background: #0b0b0b; }
   pre code { display: block; padding: 11px 12px; overflow-wrap: normal; border: 0; border-radius: 0; background: transparent; color: #d8d8d8; font-size: 11px; line-height: 1.5; white-space: pre; }
   table { display: block; max-width: 100%; margin: 8px 0; overflow-x: auto; border-collapse: collapse; font-size: 11px; }
   th, td { padding: 6px 8px; border: 1px solid var(--border); text-align: left; vertical-align: top; }

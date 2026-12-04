@@ -1,4 +1,3 @@
-import { isDecisionSettings, isSkillDraft, isSkillOverrides, type DecisionSettings, type SkillCatalog, type SkillDraft, type SkillOverrides, type SkillSuggestions } from '../shared/skills.js'
 import type { CodeChange } from '../runtime/change-tracker.js'
 import type { EditorContext } from '../runtime/prompt-context.js'
 import type { RuntimeState, SandboxMode } from '../runtime/types.js'
@@ -7,6 +6,8 @@ import type { RequestPreviewResult } from '../runtime/control-protocol.js'
 import { isRecord } from '../shared/value-utils.js'
 import { isCommandName, type CommandCatalog } from '../shared/commands.js'
 import type { BrowserContextState } from '../shared/browser-context.js'
+import type { ConversationSummary } from '../shared/conversation-rows.js'
+import type { TranscriptRow } from '../shared/phoenix-reconstruct.js'
 import type { ToolPresentation } from '../shared/tool-presentation.js'
 import type { PendingUserQuestion, UserQuestionAnswer } from '../shared/user-question.js'
 import type { GenUiAction } from '../shared/gen-ui.js'
@@ -14,8 +15,6 @@ import type { ExtensionInfo } from '../shared/extension-info.js'
 import { isOtelTracingSettings, type OtelTracingSettings } from '../shared/otel-tracing.js'
 
 export type SidebarMessage =
-  | { type: 'loadSkills'; sessionId: string }
-  | { type: 'analyzeSkills'; draft: SkillDraft }
   | { type: 'loadCommands'; sessionId: string }
   | { type: 'runCommand'; sessionId: string; name: string; args: string }
   | { type: 'ready' }
@@ -26,18 +25,18 @@ export type SidebarMessage =
       baseUrl: string
       apiKey?: string
       clearApiKey: boolean
-      decisions?: DecisionSettings
-      decisionsApiKey?: string
-      clearDecisionsApiKey?: boolean
       sandboxMode: SandboxMode
       tracing?: OtelTracingSettings
     }
   | { type: 'saveMcpServers'; mcpServers: SidebarMcpServer[] }
   | { type: 'saveTools'; disabledToolBundles: string[] }
-  | { type: 'submit'; prompt: string; includeSelection: boolean; reasoningEffort?: string | null; sessionId?: string; browserAttachmentIds?: string[]; skillDraft?: SkillDraft; skillOverrides?: SkillOverrides }
+  | { type: 'submit'; prompt: string; includeSelection: boolean; reasoningEffort?: string | null; sessionId?: string; browserAttachmentIds?: string[] }
   | { type: 'toggleBrowserPicker' }
   | { type: 'removeBrowserAttachment'; sessionId: string; id: string }
   | { type: 'newSession' }
+  | { type: 'conversationsRefresh'; before?: string }
+  | { type: 'conversationLoad'; conversationId: string }
+  | { type: 'conversationRename'; conversationId: string; title: string; pinned?: boolean }
   | { type: 'cancelTurn' }
   | { type: 'previewRequest'; prompt: string }
   | { type: 'cancelRequestPreview' }
@@ -69,8 +68,6 @@ export interface SidebarSettings {
   baseUrl: string
   dshHome: string
   apiKeyConfigured: boolean
-  skillPickerEnabled?: boolean
-  decisions?: DecisionSettings & { apiKeyConfigured: boolean }
   sandboxMode: SandboxMode
   tracing?: OtelTracingSettings
   mcpServers: SidebarMcpServerSetting[]
@@ -108,11 +105,14 @@ export type SidebarDiscoveredModel = DiscoveredModel
 export type SidebarCodeChange = CodeChange
 
 export type SidebarOutgoingMessage =
-  | { type: 'skillsInvalidated' }
-  | { type: 'skillCatalog'; sessionId: string; catalog: SkillCatalog; error?: string }
-  | { type: 'skillSuggestions'; suggestions: SkillSuggestions }
   | { type: 'commandCatalog'; sessionId: string; catalog: CommandCatalog; error?: string }
   | { type: 'commandResult'; sessionId: string; name: string; kind: 'success' | 'error'; text?: string }
+  /**
+   * Past turns written into the transcript, so a conversation built from a seed
+   * reads as a conversation and not as an empty chat.
+   */
+  | { type: 'conversationsList'; rows: ConversationSummary[]; message?: string }
+  | { type: 'transcriptSeed'; sessionId: string; messages: TranscriptRow[] }
   | { type: 'submitFailed'; sessionId: string; message: string }
   | { type: 'questionRequest'; request: PendingUserQuestion }
   | { type: 'questionResolved'; sessionId: string; requestId: string; status: 'answered' | 'cancelled' | 'unavailable'; answer?: UserQuestionAnswer }
@@ -152,23 +152,18 @@ export type SidebarOutgoingMessage =
 export function isSidebarMessage(value: unknown): value is SidebarMessage {
   if (!isRecord(value) || !('type' in value)) return false
   const type = value.type
-  if (type === 'loadSkills') return typeof value.sessionId === 'string'
   if (type === 'loadCommands') return typeof value.sessionId === 'string'
   if (type === 'runCommand') {
     return typeof value.sessionId === 'string' && typeof value.name === 'string' && isCommandName(value.name) &&
       typeof value.args === 'string'
   }
-  if (type === 'analyzeSkills') return isSkillDraft(value.draft)
   if (type === 'saveSettings') {
     return 'provider' in value && typeof value.provider === 'string' &&
       'baseUrl' in value && typeof value.baseUrl === 'string' &&
       'clearApiKey' in value && typeof value.clearApiKey === 'boolean' &&
       'sandboxMode' in value && isSandboxMode(value.sandboxMode) &&
       (value.tracing === undefined || isOtelTracingSettings(value.tracing)) &&
-      (!('apiKey' in value) || typeof value.apiKey === 'string') &&
-      (value.decisions === undefined || isDecisionSettings(value.decisions)) &&
-      (value.decisionsApiKey === undefined || typeof value.decisionsApiKey === 'string') &&
-      (value.clearDecisionsApiKey === undefined || typeof value.clearDecisionsApiKey === 'boolean')
+      (!('apiKey' in value) || typeof value.apiKey === 'string')
   }
   if (type === 'saveMcpServers') {
     return 'mcpServers' in value && Array.isArray(value.mcpServers) && value.mcpServers.every(isSidebarMcpServer)
@@ -179,8 +174,6 @@ export function isSidebarMessage(value: unknown): value is SidebarMessage {
   if (type === 'submit') {
     return 'prompt' in value && typeof value.prompt === 'string' &&
       'includeSelection' in value && typeof value.includeSelection === 'boolean' &&
-      (value.skillDraft === undefined || (isSkillDraft(value.skillDraft) && value.skillDraft.prompt === value.prompt && value.skillDraft.sessionId === value.sessionId)) &&
-      (value.skillOverrides === undefined || isSkillOverrides(value.skillOverrides)) &&
       (!('reasoningEffort' in value) || value.reasoningEffort === null || typeof value.reasoningEffort === 'string')
       && (!('sessionId' in value) || typeof value.sessionId === 'string')
       && (!('browserAttachmentIds' in value) || (Array.isArray(value.browserAttachmentIds) && value.browserAttachmentIds.every((id) => typeof id === 'string') && typeof value.sessionId === 'string'))
@@ -213,6 +206,11 @@ export function isSidebarMessage(value: unknown): value is SidebarMessage {
   if (type === 'uiAction') {
     return typeof value.sessionId === 'string' && typeof value.callId === 'string' && isUiActionShape(value.action)
   }
+
+  // The conversation picker's three requests: list a page, load one, name one.
+  if (type === 'conversationsRefresh') return !('before' in value) || typeof value.before === 'string'
+  if (type === 'conversationLoad') return typeof value.conversationId === 'string'
+  if (type === 'conversationRename') return typeof value.conversationId === 'string' && typeof value.title === 'string' && (!('pinned' in value) || typeof value.pinned === 'boolean')
 
   if (type === 'previewRequest') return 'prompt' in value && typeof value.prompt === 'string'
   if (type === 'removeBrowserAttachment') return typeof value.sessionId === 'string' && typeof value.id === 'string'

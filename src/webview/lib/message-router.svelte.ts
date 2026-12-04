@@ -8,6 +8,7 @@ import {
   toolStepKey,
 } from '../../shared/harness-events.js'
 import { isRecord, stringValue } from '../../shared/value-utils.js'
+import { CONVERSATION_LOADER_COMMAND } from '../../shared/commands.js'
 import { GEN_UI_TOOL_NAME, parseGenUiCall } from '../../shared/gen-ui.js'
 import { REPORT_PROGRESS_TOOL_NAME, parseReportProgressCall } from '../../shared/report-progress.js'
 import type { PendingUserQuestion } from '../../shared/user-question.js'
@@ -18,8 +19,8 @@ import type { ModelCatalogState } from './model-catalog.svelte.js'
 import type { RequestPreviewState } from './request-preview.svelte.js'
 import type { SessionState } from './session-state.svelte.js'
 import type { SettingsPageState } from './settings-page.svelte.js'
-import type { SkillRoutingState } from './skill-routing.svelte.js'
 import type { ToolBundlesState } from './tool-bundles-state.svelte.js'
+import type { ConversationPickerState } from './conversation-picker.svelte.js'
 import type { ApprovalView, HarnessEvent, HarnessNotification, IncomingMessage, SidebarMessage, SidebarSettings, ToolPresentation } from '../types.js'
 
 export interface MessageRouterDeps {
@@ -29,10 +30,10 @@ export interface MessageRouterDeps {
   settingsState: SettingsPageState
   catalog: ModelCatalogState
   composerModel: ComposerModelState
-  routing: SkillRoutingState
   commands: ComposerCommandState
   preview: RequestPreviewState
   tools: ToolBundlesState
+  conversations: ConversationPickerState
 }
 
 type MessageOfType<T extends IncomingMessage['type']> = Extract<IncomingMessage, { type: T }>
@@ -48,7 +49,7 @@ type HandlerMap = { [T in IncomingMessage['type']]: (message: MessageOfType<T>) 
  * belongs to one conversation checks the active session before it acts.
  */
 export function createMessageRouter(deps: MessageRouterDeps): (message: IncomingMessage) => void {
-  const { post, state, transcript, settingsState, catalog, composerModel, routing, commands, preview, tools } = deps
+  const { post, state, transcript, settingsState, catalog, composerModel, commands, preview, tools, conversations } = deps
   const sessionId = () => state.activeSessionId
   const owns = (messageSessionId: string | undefined): boolean => messageSessionId === state.activeSessionId
 
@@ -98,7 +99,6 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
 
   function applySettings(next: SidebarSettings): void {
     state.settings = next
-    if (!next.skillPickerEnabled) routing.disable()
     composerModel.applySettings(next)
     settingsState.loadConnection(next)
     settingsState.loadMcp(next)
@@ -125,28 +125,19 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
 
   function handleState(message: MessageOfType<'state'>): void {
     const sessionChanged = state.activeSessionId !== message.state.activeSessionId
-    const previousRuntimeState = state.runtimeState
     state.activeSessionId = message.state.activeSessionId
     state.runtimeState = message.state.runtimeState
     state.extensionInfo = message.state.extensionInfo
     if (sessionChanged || message.resetTranscript) {
       transcript.finishThinking()
-      routing.clearOverrides()
-      routing.clearSuggestions()
-      routing.clearCatalog()
       commands.clear()
       state.dropPendingSubmission()
-      routing.forgetKey()
       composerModel.applyRuntimeEffort(message.state.reasoningEffort)
     }
     if (state.runtimeState === 'stopped' || state.runtimeState === 'error') {
       transcript.finishThinking()
       transcript.interruptCompaction(undefined, state.runtimeState === 'error' ? 'Runtime stopped with an error.' : undefined)
-      routing.clearSuggestions()
       state.endTurn()
-    }
-    if (state.runtimeState === 'starting' && previousRuntimeState === 'ready' && !state.hasPendingSubmission) {
-      routing.clearOverrides()
     }
     state.selection = message.state.selection
     state.browserContext = message.state.browserContext
@@ -167,9 +158,7 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
 
   function handleSettings(message: SettingsMessage): void {
     applySettings(message.settings)
-    routing.forgetKey()
     if (message.type !== 'settingsSaved') return
-    if (state.skillPickerEnabled) post({ type: 'loadSkills', sessionId: sessionId() })
     settingsState.restarting = message.restarting
     settingsState.mcpSaving = false
     settingsState.setStatus(
@@ -418,23 +407,62 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
   }
 
   const handlers: HandlerMap = {
-    skillsInvalidated: () => routing.invalidate(),
-    skillCatalog: (message) => {
-      if (!state.skillPickerEnabled || !owns(message.sessionId)) return
-      routing.applyCatalog(message.catalog, message.error)
-    },
-    skillSuggestions: (message) => routing.applySuggestions(message.suggestions, state.skillPickerEnabled, state.activeSessionId),
     commandCatalog: (message) => {
       if (!owns(message.sessionId)) return
       commands.applyCatalog(message.catalog, message.error)
     },
     commandResult: (message) => {
+      // A restore reports under the loader's name. The reply settles the picker's
+      // spinner, and a successful one is marked where the restored history begins.
+      // The check runs before `owns`: a successful load answers under the
+      // conversation's own id, the session the chat has just moved to.
+      if (message.name === CONVERSATION_LOADER_COMMAND) {
+        conversations.endLoad()
+        // Grey rule, not a command card: the report is what the chat now shows,
+        // and the turns that follow belong to that conversation. A failed read
+        // stays a command row, because the reader has to see why nothing loaded.
+        if (message.kind === 'success' && owns(message.sessionId)) {
+          transcript.appendMessage('history', 'History loaded', message.text ?? '')
+          return
+        }
+      }
       if (!owns(message.sessionId)) return
       // A successful `/plan` is written as the rule that crosses the transcript
       // when the mode changes; the card would only repeat it.
       if (message.name === 'plan' && message.kind === 'success') return
       transcript.appendMessage('activity', `Command ${message.kind === 'success' ? 'ran' : 'failed'}`,
         message.text ?? (message.kind === 'success' ? `/${message.name} finished.` : `/${message.name} did not finish.`))
+    },
+    conversationsList: (message) => {
+      // The picker's own state takes the rows; it sorts, filters and marks the active row.
+      conversations.setRows(message.rows, { loading: false, loaded: true, message: message.message })
+    },
+    transcriptSeed: (message) => {
+      if (!owns(message.sessionId)) return
+      // The rows are rendered by the same calls a live turn uses, so a restored
+      // conversation shows Thinking blocks and tool cards, not flattened text.
+      message.messages.forEach((seeded, index) => {
+        if (seeded.role === 'tool') {
+          const callId = seeded.callId ?? `seed-call-${String(index)}`
+          transcript.upsertToolCall({
+            callId,
+            name: seeded.name ?? 'tool',
+            arguments: seeded.arguments ?? '',
+            status: seeded.result === undefined ? 'running' : 'completed',
+          })
+          if (seeded.result !== undefined) transcript.updateToolResult(callId, seeded.result, seeded.error)
+          return
+        }
+        if (seeded.role === 'compaction') {
+          // The compaction component already renders a compaction that ran; a
+          // restored one is shown the same way, without its prompt and summary.
+          transcript.updateCompaction({ key: `seed-compaction-${String(index)}`, sessionId: message.sessionId, kind: seeded.kind ?? 'summary', status: 'completed' })
+          return
+        }
+        if (seeded.role === 'reasoning') { transcript.appendStreamText('reasoning', seeded.text ?? ''); return }
+        if (seeded.role === 'assistant') { transcript.appendStreamText('assistant', seeded.text ?? ''); return }
+        transcript.appendMessage('user', 'You', seeded.text ?? '')
+      })
     },
     submitFailed: (message) => {
       if (!owns(message.sessionId)) return
@@ -444,7 +472,6 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
       }
       state.dropPendingSubmission()
       state.endTurn()
-      routing.forgetKey()
       transcript.appendMessage('activity', 'Submission', message.message)
     },
     state: handleState,
@@ -527,7 +554,6 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
       if (!owns(message.sessionId)) return
       if (state.pendingSubmission && state.prompt.trim() === state.pendingSubmission.text) state.prompt = ''
       state.dropPendingSubmission()
-      routing.resetForTurn()
       state.beginTurn()
       composerModel.applyModelChanged(message.modelId, message.reasoningEffort)
     },

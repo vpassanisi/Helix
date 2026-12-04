@@ -5,6 +5,7 @@ import type { HarnessClientOptions } from '@deepseek-ai/dsh-sdk-client'
 import { resolveAdapterOptions, type DeepSeekCatalogModel } from '@deepseek-ai/dsh-llm-deepseek'
 import type { ControlBroker } from './control-bridge.js'
 import { builtInWebPatchLines, mcpEnvironmentVariable, mcpPatchLines } from './mcp.js'
+import { persistencePatchLines, withPersistenceStore } from './persistence-patch.js'
 import { pluginPatchLines } from './plugins.js'
 import { GEN_UI_TOOL_BUNDLE_ID, REPORT_PROGRESS_TOOL_BUNDLE_ID, normalizeDisabledToolBundles, toolBundlePatchLines } from '../shared/tool-bundles.js'
 import { piAiRuntimeModelProfiles, type ChatTemplateValue, type PiAiModelRuntimeProfile } from './model-catalog.js'
@@ -101,14 +102,10 @@ export function buildRuntimePatchLines(options: RuntimeOptions): string[] {
     // then takes out both the tool and its prompt section.
     `        enabled: ${!normalizeDisabledToolBundles(options.disabledToolBundles ?? []).includes(GEN_UI_TOOL_BUNDLE_ID)}`,
   )
-  patchLines.push(...pluginPatchLines(options.plugins ?? []))
-  if (options.sessionStorageRoot !== undefined) {
-    patchLines.push(
-      '- id: sessions',
-      '  config:',
-      `    root: ${yamlString(options.sessionStorageRoot)}`,
-    )
-  }
+  // Helix's session backend carries the store root in its own config, and takes
+  // DSH's shipped entry out of the context when it is installed.
+  patchLines.push(...pluginPatchLines(withPersistenceStore(options)))
+  patchLines.push(...persistencePatchLines(options))
   patchLines.push(...builtInWebPatchLines())
   patchLines.push(...toolBundlePatchLines(options.disabledToolBundles ?? []))
   patchLines.push(

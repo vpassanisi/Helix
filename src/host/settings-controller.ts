@@ -1,10 +1,7 @@
-import { DEFAULT_DECISION_SETTINGS, decisionEndpoint, type DecisionSettings } from '../shared/skills.js'
-import type { DecisionConnection } from './decision-client.js'
 import * as vscode from 'vscode'
 import { ControlBridgeError } from '../runtime/control-bridge.js'
 import { resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { mcpSecretKey } from '../runtime/mcp.js'
-import { configuredPluginBundles, createOtelTracingPlugin } from '../runtime/plugins.js'
 import {
   activeSelectionAfterCatalogSave,
   modelEndpointCandidates,
@@ -31,7 +28,6 @@ import {
   type SidebarSettings,
 } from '../sidebar/sidebar-provider.js'
 import {
-  buildRuntimeTracingConfig,
   buildSidebarTracingSettings,
   otelEndpointSecretKey,
   syncTracingSecrets,
@@ -39,6 +35,8 @@ import {
   validateTracingMessageRefs,
   validateTracingSecrets,
 } from './tracing-settings.js'
+import { invalidatePhoenixSource } from './phoenix-endpoint.js'
+import { runtimePluginBundles } from './runtime-plugins.js'
 import {
   configuredMcpServers,
   normalizeMcpServers,
@@ -57,7 +55,6 @@ import {
 } from './model-catalog-store.js'
 
 const API_KEY_SECRET = 'deepseekHarness.apiKey'
-const DECISIONS_KEY_SECRET = 'deepseekHarness.decisionsApiKey'
 
 export interface SettingsControllerOptions {
   context: vscode.ExtensionContext
@@ -69,7 +66,6 @@ export interface SettingsControllerOptions {
 }
 
 interface SettingsSnapshot {
-  decisions: DecisionSettings
   provider: string
   baseUrl: string
   sandboxMode: SandboxMode
@@ -322,10 +318,7 @@ export class SettingsController {
       savedModels: await this.readModelCatalog(),
       dshBin: configuration.get<string>('dshBin', '') || undefined,
       dshHome: configuration.get<string>('dshHome', '') || undefined,
-      plugins: [
-        createOtelTracingPlugin(extensionPath, await buildRuntimeTracingConfig(this.options.context.secrets)),
-        ...configuredPluginBundles(configuration.get<unknown>('plugins', []), extensionPath),
-      ],
+      plugins: await runtimePluginBundles(this.options.context.secrets, extensionPath, configuration),
       sandboxMode: normalizeSandboxMode(configuration.get<string>('sandboxMode', 'workspace-write')),
       mcpServers: await runtimeMcpServers(this.options.context.secrets),
       disabledToolBundles,
@@ -346,28 +339,6 @@ export class SettingsController {
     }
   }
 
-  skillPickerEnabled(): boolean {
-    return vscode.workspace.getConfiguration('deepseekHarness').get<boolean>('experimentalSkillPicker', false) === true
-  }
-
-  async decisionConnection(): Promise<DecisionConnection> {
-    const configuration = vscode.workspace.getConfiguration('deepseekHarness')
-    const settings = this.readDecisionSettings()
-    const baseUrl = settings.useMainConnection
-      ? configuration.get<string>('baseUrl', '').trim() || (configuration.get<string>('provider', 'deepseek-official') === 'deepseek-official' ? 'https://api.deepseek.com' : '')
-      : settings.baseUrl
-    const threshold = configuration.get<number>('skillSelectionThreshold', 0.75)
-    return { ...settings, enabled: this.skillPickerEnabled() && settings.enabled, baseUrl, apiKey: await this.options.context.secrets.get(settings.useMainConnection ? API_KEY_SECRET : DECISIONS_KEY_SECRET),
-      threshold: Number.isFinite(threshold) && threshold >= 0 && threshold <= 1 ? threshold : 0.75 }
-  }
-
-  private readDecisionSettings(): DecisionSettings {
-    const { enabled, useMainConnection, format, baseUrl, model } = {
-      ...DEFAULT_DECISION_SETTINGS, ...vscode.workspace.getConfiguration('deepseekHarness').get<Partial<DecisionSettings>>('decisions', {}),
-    }
-    return { enabled, useMainConnection, format, baseUrl, model }
-  }
-
   async getSidebarSettings(): Promise<SidebarSettings> {
     const configuration = vscode.workspace.getConfiguration('deepseekHarness')
     return {
@@ -377,8 +348,6 @@ export class SettingsController {
       baseUrl: configuration.get<string>('baseUrl', ''),
       dshHome: configuration.get<string>('dshHome', ''),
       apiKeyConfigured: Boolean(await this.options.context.secrets.get(API_KEY_SECRET)),
-      skillPickerEnabled: this.skillPickerEnabled(),
-      decisions: { ...this.readDecisionSettings(), apiKeyConfigured: Boolean(await this.options.context.secrets.get(DECISIONS_KEY_SECRET)) },
       sandboxMode: normalizeSandboxMode(configuration.get<string>('sandboxMode', 'workspace-write')),
       tracing: await buildSidebarTracingSettings(this.options.context.secrets),
       mcpServers: await sidebarMcpServers(this.options.context.secrets),
@@ -391,13 +360,6 @@ export class SettingsController {
     const baseUrl = message.baseUrl.trim()
     if (!provider) throw new Error('Provider route is required.')
     validateHttpUrl(baseUrl, 'API URL')
-    const decisions = this.skillPickerEnabled() ? message.decisions : undefined
-    if (decisions?.enabled) {
-      if (!decisions.model.trim()) throw new Error('Decisions model ID is required.')
-      const url = decisions.useMainConnection ? baseUrl || (provider === 'deepseek-official' ? 'https://api.deepseek.com' : '') : decisions.baseUrl.trim()
-      if (!url) throw new Error('An explicit API base URL is required for decisions.')
-      decisionEndpoint(url, decisions.format)
-    }
     const tracing = message.tracing
     if (tracing === undefined) return
     if (tracing.enabled && tracing.endpoints.length === 0) {
@@ -422,17 +384,12 @@ export class SettingsController {
         }), vscode.ConfigurationTarget.Global)
       } finally {
         this.applyingTracingConfig = false
+        // The conversations read is resolved from these settings, so a saved
+        // destination, credential, or switch drops the answer kept for a minute.
+        invalidatePhoenixSource()
       }
     }
 
-    if (this.skillPickerEnabled() && message.decisions) {
-      const { enabled, useMainConnection, format, baseUrl, model } = message.decisions
-      await configuration.update('deepseekHarness.decisions', { enabled, useMainConnection, format, baseUrl: baseUrl.trim(), model: model.trim() }, vscode.ConfigurationTarget.Global)
-    }
-    if (this.skillPickerEnabled()) {
-      if (message.clearDecisionsApiKey) await this.options.context.secrets.delete(DECISIONS_KEY_SECRET)
-      else if (message.decisionsApiKey?.trim()) await this.options.context.secrets.store(DECISIONS_KEY_SECRET, message.decisionsApiKey.trim())
-    }
     if (message.clearApiKey) await this.options.context.secrets.delete(API_KEY_SECRET)
     else if (message.apiKey?.trim()) await this.options.context.secrets.store(API_KEY_SECRET, message.apiKey.trim())
   }
@@ -519,7 +476,7 @@ export class SettingsController {
   }
 
   private async createSnapshot(previousServers: PersistedMcpServer[], nextServers: PersistedMcpServer[], nextTracing?: OtelTracingSettings): Promise<SettingsSnapshot> {
-    const keys = new Set<string>([API_KEY_SECRET, DECISIONS_KEY_SECRET])
+    const keys = new Set<string>([API_KEY_SECRET])
     for (const server of [...previousServers, ...nextServers]) {
       for (const name of server.envKeys) keys.add(mcpSecretKey(server.serverName, name))
     }
@@ -539,7 +496,6 @@ export class SettingsController {
     return {
       provider: configuration.get<string>('provider', 'deepseek-official'),
       baseUrl: configuration.get<string>('baseUrl', ''),
-      decisions: this.readDecisionSettings(),
       sandboxMode: normalizeSandboxMode(configuration.get<string>('sandboxMode', 'workspace-write')),
       tracing: previousTracing,
       mcpServers: previousServers,
@@ -554,7 +510,6 @@ export class SettingsController {
     for (const [key, value] of [
       ['deepseekHarness.provider', snapshot.provider],
       ['deepseekHarness.baseUrl', snapshot.baseUrl],
-      ['deepseekHarness.decisions', snapshot.decisions],
       ['deepseekHarness.sandboxMode', snapshot.sandboxMode],
       ['deepseekHarness.otelTracing', persistedOtelTracingSettings(snapshot.tracing)],
       ['deepseekHarness.mcpServers', snapshot.mcpServers],
@@ -565,7 +520,10 @@ export class SettingsController {
       } catch (error) {
         errors.push(error)
       } finally {
-        if (key === 'deepseekHarness.otelTracing') this.applyingTracingConfig = false
+        if (key === 'deepseekHarness.otelTracing') {
+          this.applyingTracingConfig = false
+          invalidatePhoenixSource()
+        }
       }
     }
     for (const [key, value] of snapshot.secrets) {

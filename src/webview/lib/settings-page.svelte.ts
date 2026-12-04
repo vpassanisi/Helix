@@ -1,5 +1,5 @@
-import { DEFAULT_DECISION_SETTINGS, type DecisionSettings } from '../../shared/skills.js'
 import { DEFAULT_OTEL_TRACING_SETTINGS, type OtelTracingSettings } from '../../shared/otel-tracing.js'
+import { connectionDirty, mcpDirty, tracingDirty } from './settings-dirty.js'
 import { toMcpServerDraft, toMcpServerMessage } from './model-mappers.js'
 import type { McpServerDraft, SandboxMode, SettingsPage, SidebarMessage, SidebarSettings } from '../types.js'
 
@@ -10,6 +10,7 @@ const PAGE_TITLES: Record<SettingsPage, string> = {
   models: 'Models',
   tools: 'Tools',
   mcp: 'MCP Servers',
+  tracing: 'Tracing',
   preview: 'Request Previewer',
   about: 'About Helix',
 }
@@ -31,9 +32,6 @@ export class SettingsPageState {
   clearApiKey = $state(false)
   sandboxMode = $state<SandboxMode>('workspace-write')
   tracing = $state<OtelTracingSettings>({ ...DEFAULT_OTEL_TRACING_SETTINGS })
-  decisions = $state<DecisionSettings>({ ...DEFAULT_DECISION_SETTINGS })
-  decisionsApiKey = $state('')
-  clearDecisionsApiKey = $state(false)
   mcpServers = $state<McpServerDraft[]>([])
 
   setStatus(text: string, tone: StatusTone): void {
@@ -59,12 +57,15 @@ export class SettingsPageState {
     this.provider = next.provider
     this.baseUrl = next.baseUrl
     this.sandboxMode = next.sandboxMode
-    this.tracing = { ...DEFAULT_OTEL_TRACING_SETTINGS, ...next.tracing }
+    this.loadTracing(next)
     this.apiKey = ''
     this.clearApiKey = false
-    this.decisions = { ...DEFAULT_DECISION_SETTINGS, ...next.decisions }
-    this.decisionsApiKey = ''
-    this.clearDecisionsApiKey = false
+  }
+
+  /** One saved-settings read for both pages that carry the tracing draft: the
+      connection page sends it, the tracing page edits it. */
+  loadTracing(next: SidebarSettings): void {
+    this.tracing = { ...DEFAULT_OTEL_TRACING_SETTINGS, ...next.tracing }
   }
 
   loadMcp(next: SidebarSettings): void {
@@ -75,7 +76,31 @@ export class SettingsPageState {
   resetDrafts(page: SettingsPage, saved: SidebarSettings | undefined): void {
     if (saved === undefined) return
     if (page === 'connection') this.loadConnection(saved)
+    if (page === 'tracing') this.loadTracing(saved)
     if (page === 'mcp') this.loadMcp(saved)
+  }
+
+  /**
+   * Whether this page holds an edit the saved settings do not have. The header's
+   * Save and Discard are disabled while it answers false, so a page with nothing
+   * to write cannot be saved. The Models and Tools pages own their own drafts, so
+   * their callers ask `ModelCatalogState` and `ToolBundlesState` instead.
+   */
+  dirty(page: SettingsPage, saved: SidebarSettings | undefined): boolean {
+    if (saved === undefined) return false
+    if (page === 'connection') {
+      return connectionDirty(saved, {
+        provider: this.provider,
+        baseUrl: this.baseUrl,
+        sandboxMode: this.sandboxMode,
+        apiKey: this.apiKey,
+        clearApiKey: this.clearApiKey,
+        tracing: this.tracing,
+      })
+    }
+    if (page === 'tracing') return tracingDirty(saved.tracing, this.tracing)
+    if (page === 'mcp') return mcpDirty(saved, this.mcpServers)
+    return false
   }
 
   beginSave(): void {
@@ -94,16 +119,13 @@ export class SettingsPageState {
     this.setStatus(`Could not send connection settings: ${reason}`, 'warning')
   }
 
-  buildSaveMessage(skillPickerEnabled: boolean): Extract<SidebarMessage, { type: 'saveSettings' }> {
+  buildSaveMessage(): Extract<SidebarMessage, { type: 'saveSettings' }> {
     return {
       type: 'saveSettings',
       provider: this.provider,
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       clearApiKey: this.clearApiKey,
-      ...(skillPickerEnabled
-        ? { decisions: { ...this.decisions }, decisionsApiKey: this.decisionsApiKey, clearDecisionsApiKey: this.clearDecisionsApiKey }
-        : {}),
       sandboxMode: this.sandboxMode,
       tracing: this.tracing,
     }

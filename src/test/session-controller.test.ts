@@ -21,8 +21,11 @@ function controllerWithPrompt(prompt: () => Promise<void>, waitForSession: () =>
     setReasoningEffort: async (_sessionId: string, effort: string | null) => { calls.push(`set:${effort}`) },
     stageModelInstructions: async (sessionId: string, instructions: string | null) => { staged.push([sessionId, instructions]) },
     prompt: async () => { calls.push('prompt'); await prompt() },
+    resumeSession: async (sessionId: string) => { calls.push(`resume:${sessionId}`); return true },
     waitForSession: async (sessionId: string) => { calls.push(`wait:${sessionId}`); await waitForSession() },
     cancelTurn: async () => undefined,
+    handleControlEvent: () => undefined,
+    getSessionCommandContext: async () => undefined,
   } as unknown as HarnessRuntime
   const sidebar = { post: (message: SidebarOutgoingMessage) => { messages.push(message) } } as SidebarProvider
   const changeTracker = { start: () => undefined, finish: () => undefined } as unknown as ChangeTracker
@@ -257,4 +260,64 @@ test('a model card that cannot be staged never blocks the message', async () => 
   assert.ok(rejected.calls.includes('prompt'), 'a staging failure is not the user\'s problem')
   assert.deepEqual(rejected.errors, [])
   await rejected.controller.dispose()
+})
+
+const CONVERSATION_ID = '2f7a5d11-7c31-4b04-9d52-71c7f0e60a55'
+
+test('loading a conversation makes its id the chat’s session, and the next prompt runs on that id', async () => {
+  const { controller, calls } = controllerWithPrompt(async () => undefined)
+  const previous = controller.currentSessionId
+
+  await controller.loadSession(CONVERSATION_ID)
+
+  assert.equal(controller.currentSessionId, CONVERSATION_ID, 'the conversation id, not a freshly minted one')
+  await controller.submit('Continue', false)
+  assert.ok(calls.includes(`wait:${CONVERSATION_ID}`), 'the runtime opens and answers the conversation id')
+  assert.notEqual(previous, CONVERSATION_ID, 'the session the chat showed is retired')
+  await controller.dispose()
+})
+
+test('a loaded conversation is resumed before its first prompt, so the Agent has its history', async () => {
+  const { controller, calls } = controllerWithPrompt(async () => undefined)
+
+  await controller.loadSession(CONVERSATION_ID)
+  await controller.submit('Continue', false)
+
+  // A prompt on an id the runtime has never opened mints an Agent from an empty
+  // seed: the chat shows the conversation and the Agent has never heard of it.
+  // Only the resume puts the stored turns in front of the model.
+  const resume = calls.indexOf(`resume:${CONVERSATION_ID}`)
+  const prompt = calls.indexOf('prompt')
+  assert.notEqual(resume, -1, 'the conversation is opened on the running runtime, not left to be minted')
+  assert.ok(resume < prompt, 'the history is in the Agent before the first turn is sent')
+  await controller.dispose()
+})
+
+test('a conversation with nothing to resume is loaded without an error, and prompts on its own id', async () => {
+  // A conversation the window has never minted has no stored log, so the resume
+  // answers false. That is not a fault: the next prompt mints the id, exactly as
+  // it did before a load was ever a thing.
+  const { controller, runtime, calls, errors } = controllerWithPrompt(async () => undefined)
+  runtime.resumeSession = async (sessionId: string) => { calls.push(`resume:${sessionId}`); return false }
+
+  await controller.loadSession(CONVERSATION_ID)
+
+  assert.equal(controller.currentSessionId, CONVERSATION_ID, 'the chat moves to the conversation all the same')
+  assert.deepEqual(errors, [], 'an id with no stored log is not reported to the user')
+  await controller.submit('Continue', false)
+  assert.ok(calls.includes('prompt'), 'the prompt mints the id')
+  await controller.dispose()
+})
+
+test('an id that names no session is refused, and the chat keeps its own', async () => {
+  const { controller, calls, errors } = controllerWithPrompt(async () => undefined)
+  const previous = controller.currentSessionId
+
+  await controller.loadSession('the-conversation-about-the-picker')
+
+  assert.equal(controller.currentSessionId, previous, 'a free-text id never becomes the session')
+  assert.match(errors.join(' '), /needs a session id/)
+  await controller.submit('Continue', false)
+  assert.ok(calls.includes(`wait:${previous}`), 'the chat carries on with the session it had')
+  await controller.dispose()
 })

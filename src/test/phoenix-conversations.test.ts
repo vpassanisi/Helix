@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { conversationRows, firstPromptOf, sessionRowsOf, sessionsPageQuery } from '../shared/phoenix-conversations.js'
+import { contextTokensOf, contextTokensQuery, conversationRows, firstPromptOf, sessionRowsOf, sessionsPageQuery } from '../shared/phoenix-conversations.js'
 import { spanRecord } from '../shared/phoenix-reconstruct.js'
 
 /** A Phoenix span node, as GraphQL returns it: attributes is a JSON string. */
@@ -69,4 +69,58 @@ test('a row title is the user name, else the first prompt, else a short id', () 
   assert.equal(rows[1].model, 'deepseek-flash')
   assert.equal(rows[2].pinned, true)
   assert.equal(rows[0].project, 'default')
+})
+
+test('the context size read prices every conversation on the page in one request', () => {
+  const query = contextTokensQuery('default', ['c1', 'c2'])
+
+  assert.match(query, /query HelixContextTokens/)
+  assert.match(query, /getProjectByName\(name: "default"\)/)
+  assert.match(query, /helixContext0: spans\(first: 4, sort: \{ col: startTime, dir: desc \}/)
+  assert.equal((query.match(/helixContext\d+: spans\(/g) ?? []).length, 2, 'one alias per conversation, one request for the page')
+  assert.equal((query.match(/query HelixContextTokens/g) ?? []).length, 1)
+})
+
+test('a conversation is selected by the session id the harness publishes, and only by model calls', () => {
+  const query = contextTokensQuery('default', ["c'1"])
+
+  // The join is a trace filter: a span filter has no session field, and `Trace.spans`
+  // has no sort and no backward page, so a project-wide connection is the only way
+  // to ask for a conversation's newest model call.
+  assert.ok(query.includes('attributes[\\"session.id\\"] == \\"c\'1\\"'), 'the id is quoted as GraphQL wants it')
+  assert.ok(query.includes('filterCondition: "span_kind == \\"LLM\\""'), 'a tool span carries no prompt size')
+})
+
+test('the newest span that counted tokens is the row size', () => {
+  const answer = {
+    data: {
+      getProjectByName: {
+        // Sorted newest first, so an abandoned call leads and the sized one follows.
+        helixContext0: { edges: [{ node: { tokenCountPrompt: 0 } }, { node: { tokenCountPrompt: 128908 } }, { node: { tokenCountPrompt: 100 } }] },
+        helixContext1: { edges: [{ node: { tokenCountPrompt: 0 } }] },
+        helixContext2: { edges: [] },
+      },
+    },
+  }
+
+  const tokens = contextTokensOf(answer, ['c1', 'c2', 'c3'])
+
+  assert.deepEqual([...tokens.entries()], [['c1', 128908]], 'a conversation with nothing counted is left without a size')
+})
+
+test('an answer with no project, or a page it did not answer, yields no sizes', () => {
+  assert.equal(contextTokensOf({}, ['c1']).size, 0)
+  assert.equal(contextTokensOf({ data: { getProjectByName: {} } }, ['c1', 'c2']).size, 0)
+})
+
+test('a row carries its context size only where the read found one', () => {
+  const sessions = [
+    { conversationId: 'sized', firstSeen: 'a', lastSeen: 'b', traceCount: 1, firstTraceId: 't1' },
+    { conversationId: 'unsized', firstSeen: 'a', lastSeen: 'b', traceCount: 1, firstTraceId: 't1' },
+  ]
+
+  const rows = conversationRows(sessions, { project: 'default', tokens: new Map([['sized', 4211]]) })
+
+  assert.equal(rows[0].contextTokens, 4211)
+  assert.ok(!('contextTokens' in rows[1]), 'no key at all, so a row draws no size rather than a zero')
 })

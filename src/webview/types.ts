@@ -104,6 +104,8 @@ export interface ChatMessage {
   compaction?: CompactionEntry
   changes?: CodeChange[]
   panelOpen?: boolean
+  /** The size of a restored history, shown under the rule that reports it. */
+  contextTokens?: number
 }
 
 export interface SelectionMetadata {
@@ -244,7 +246,7 @@ export interface WebviewApi {
 
 export type IncomingMessage =
   | { type: 'commandCatalog'; sessionId: string; catalog: CommandCatalog; error?: string }
-  | { type: 'commandResult'; sessionId: string; name: string; kind: 'success' | 'error'; text?: string }
+  | { type: 'commandResult'; sessionId: string; name: string; kind: 'success' | 'error'; text?: string; contextTokens?: number }
   | { type: 'conversationsList'; rows: ConversationSummary[]; message?: string }
   | { type: 'transcriptSeed'; sessionId: string; messages: TranscriptRow[] }
   | { type: 'submitFailed'; sessionId: string; message: string }

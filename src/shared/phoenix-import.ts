@@ -80,6 +80,10 @@ export interface ImportStats {
   droppedBlocks: Record<string, number>
   /** Where in the conversation the last compaction starts, -1 when there is none. */
   compactionIndex: number
+  /** Times DSH shortened tool results in place, which costs the context no messages. */
+  trims: number
+  /** Messages the last provider call was given and the export left no body for. */
+  surfaceMissing: number
   /** Refs named by a span with no message body anywhere in the export. */
   unresolved: number
   /** Assistant messages whose span named no model route, attributed to a placeholder. */
@@ -260,6 +264,8 @@ export function buildImportedLog(input: ImportedSessionLogInput): ImportedSessio
   if (userMessages === 0 && seen.pooled > 0) shortfalls.push('the export carries no user message: set capturePrompts on')
   if (toolCalls > 0 && seen.pooled > 0 && chatSpans.length === 0) shortfalls.push('the export carries no chat span')
   if (unattributedAssistants > 0) shortfalls.push(`${String(unattributedAssistants)} assistant messages carry "${route.provider}/${route.model}" because the export names no model route`)
+  if (seen.surfaceMissing > 0) shortfalls.push(`${String(seen.surfaceMissing)} messages the last provider call was given have no body in the export, so the resumed session starts without them`)
+
 
   const header: SessionHeader = {
     version: SESSION_FORMAT_VERSION,
@@ -287,6 +293,8 @@ export function buildImportedLog(input: ImportedSessionLogInput): ImportedSessio
       truncatedEntries,
       droppedBlocks,
       compactionIndex: seen.compactionIndex,
+      trims: seen.trims,
+      surfaceMissing: seen.surfaceMissing,
       unresolved: seen.unresolved,
       unattributedAssistants,
       shortfalls,
@@ -691,5 +699,6 @@ export function describeImport(stats: ImportStats): string {
   if (blocks.length > 0) counts.push(`blocks dropped: ${blocks}`)
   if (stats.unattributedAssistants > 0) counts.push(`assistant messages with no model route: ${String(stats.unattributedAssistants)}`)
   if (stats.compactionIndex >= 0) counts.push(`context starts at compaction ${String(stats.compactionIndex)}`)
+  if (stats.trims > 0) counts.push(`tool results shortened in place: ${String(stats.trims)}, every message kept`)
   return [...counts, ...stats.shortfalls].join('\n')
 }

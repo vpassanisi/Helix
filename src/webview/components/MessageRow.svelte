@@ -77,7 +77,7 @@
     {:else if message.role === 'compaction' && message.compaction}
       <CompactionCard entry={message.compaction} subagent={message.compaction.sessionId !== activeSessionId} />
     {:else if message.role === 'history'}
-      <CompactionCard variant="history" label={message.label} detail={message.text} open={message.panelOpen ?? false} />
+      <CompactionCard variant="history" label={message.label} contextTokens={message.contextTokens} />
     {:else if message.role === 'reasoning'}
       <ThinkingCard label={message.label} text={message.text} active={thinking} />
     {:else if message.role === 'ui' && message.ui}

@@ -422,7 +422,9 @@ export function createMessageRouter(deps: MessageRouterDeps): (message: Incoming
         // and the turns that follow belong to that conversation. A failed read
         // stays a command row, because the reader has to see why nothing loaded.
         if (message.kind === 'success' && owns(message.sessionId)) {
-          transcript.appendMessage('history', 'History loaded', message.text ?? '')
+          // The rule and its one line are the report the chat shows. The full
+          // fidelity report goes to the Output log, where the exporter's own lines are.
+          transcript.appendMessage('history', 'History loaded', '', undefined, undefined, message.contextTokens)
           return
         }
       }

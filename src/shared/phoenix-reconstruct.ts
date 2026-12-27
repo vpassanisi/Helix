@@ -1,3 +1,5 @@
+import { surfaceOf } from './phoenix-surface.js'
+
 /**
  * The conversation a Phoenix trace set describes.
  *
@@ -23,6 +25,8 @@ export interface ConversationMessage {
   role: string
   /** Which compaction turn this message belongs to, when it is part of one. */
   compaction?: number
+  /** What that turn did: a compaction replaced the history, a trim shortened bodies in place. */
+  compactionKind?: 'summary' | 'prune'
   name?: string
   content: unknown[]
   truncated: boolean
@@ -41,6 +45,8 @@ export interface PhoenixSpanRecord {
   step: number
   entries: Array<{ ref: string; message: ConversationMessage }>
   inputRefs: string[]
+  /** `dsh.refs.input.truncated`: the exporter dropped the oldest refs to fit its content cap. */
+  inputRefsTruncated: boolean
   outputRefs: string[]
   root: string
   prevRoot: string
@@ -72,6 +78,14 @@ export interface ReconstructionStats {
   compactionIndex: number
   /** How many compaction resyncs the spans show. */
   compactions: number
+  /** How many times DSH shortened tool results in place, which costs no messages. */
+  trims: number
+  /** Refs the last model call was given, whether or not their bodies survived. */
+  surfaceRefs: number
+  /** Refs of that surface whose body no span published. */
+  surfaceMissing: number
+  /** Checkpoints whose ref list the exporter head-trimmed. */
+  headTrimmed: number
   /** Messages hidden behind compaction markers. */
   collapsed: number
   /** Every `dsh.resync.reason` seen, with how many spans carried it. */
@@ -80,6 +94,32 @@ export interface ReconstructionStats {
   rootChainOk: boolean
   /** Spans Phoenix handed over out of chronological order, which the read sorts out. */
   outOfOrder: number
+}
+
+/**
+ * The lines that say how big the loaded context is, and what is missing from it.
+ *
+ * The size is the prompt of the last model call the export carries, counted by the
+ * provider. The messages are the list that call was given: it begins at the last
+ * compaction, and a tool-result trim leaves it alone, so the number is what a
+ * resumed session starts from. The chat count sits beside it because the chat shows
+ * every message the conversation ever had, and the two are not the same number.
+ *
+ * An export with no usage on its last call answers no size, and the lines say so
+ * rather than showing zero.
+ */
+export function describeContext(stats: ReconstructionStats): string {
+  const counted = stats.lastInputTokens > 0
+    ? `${stats.lastInputTokens.toLocaleString('en-US')} tokens as the last model call was given it`
+    : 'no token count in the export'
+  const where = stats.compactionIndex >= 0 ? `from compaction ${String(stats.compactionIndex)}` : 'the whole conversation'
+  const lines = [`context: ${counted}, ${String(stats.context)} message${stats.context === 1 ? '' : 's'} ${where}, of ${stats.display.toLocaleString('en-US')} the chat shows`]
+  if (stats.trims > 0) lines.push(`tool results trimmed: ${String(stats.trims)} in place, every message kept`)
+  if (stats.surfaceMissing > 0) {
+    lines.push(`context gaps: ${String(stats.surfaceMissing)} message${stats.surfaceMissing === 1 ? '' : 's'} the provider was given and the export left no body for`)
+  }
+  if (stats.headTrimmed > 0) lines.push(`ref lists the exporter cut: ${String(stats.headTrimmed)}`)
+  return lines.join('\n')
 }
 
 /** Read one Phoenix span node into a record. */
@@ -107,6 +147,7 @@ export function spanRecord(traceId: string, node: Record<string, unknown>): Phoe
     step: numberOr(dsh.step, 0),
     entries: entriesOf(messages.entries),
     inputRefs: refsOf(refs.input, refHashLengthOf(dsh, refs)),
+    inputRefsTruncated: parseObject(refs.input).truncated === true,
     outputRefs: refsOf(refs.output, refHashLengthOf(dsh, refs)),
     root: String(context.root ?? ''),
     prevRoot: String(context.prev_root ?? ''),
@@ -171,8 +212,6 @@ export function reconstruct(spans: PhoenixSpanRecord[]): { messages: Conversatio
   }
 
   const reasons = new Map<string, number>()
-  const compactionGroups: string[][] = []
-  let compactionIndex = -1
   for (const span of chat) {
     if (span.root !== '' && previousRoot !== '' && span.prevRoot !== '' && span.prevRoot !== previousRoot) rootChainOk = false
     if (span.root !== '') previousRoot = span.root
@@ -182,46 +221,62 @@ export function reconstruct(spans: PhoenixSpanRecord[]): { messages: Conversatio
       checkpoints += 1
       lastCheckpointReason = span.resyncReason
     }
-    if (/compact|summari[sz]/i.test(span.resyncReason)) {
-      const refs = span.entries.map((entry) => entry.ref).filter((ref) => displaySeen.has(ref))
-      if (refs.length > 0) {
-        compactionGroups.push(refs)
-        const first = refs[0]
-        if (first !== undefined) compactionIndex = Math.max(compactionIndex, display.indexOf(first))
-      }
-    }
   }
-
-  // Every span publishes only what its resync changed, entries and refs alike, so
-  // the conversation as the harness holds it is the union of all of them in
-  // first-seen order. A continuation starts at the last compaction: the summary
-  // that replaced the context, and everything after it.
-  const context = compactionIndex >= 0 ? display.slice(compactionIndex) : display
-  const last = chat.length > 0 ? chat[chat.length - 1] : undefined
   const resyncReasons = [...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([reason, count]) => `${reason}=${String(count)}`).join(' ')
+
+  // The provider's own list is the context: a load continues where the last call
+  // left off, and that is the surface, not a guess from a resync label.
+  const surface = surfaceOf(chat, pool)
+
+  // A trim rewrote a body in place, so the ref the surface left out is a stale copy
+  // of a message the chat already shows at the trim. The stale copy gives its place
+  // to the body the provider last read: a message trimmed is not a message twice.
+  const stale = new Map<string, string>()
+  for (const point of surface.points) for (const pair of point.rewritten) stale.set(pair.before, pair.after)
+  const union = new Set(display)
+  const shown = display.filter((ref) => {
+    const after = stale.get(ref)
+    return after === undefined || !union.has(after)
+  })
+
+  // A trim keeps every message, so the context starts where the last compaction
+  // summary entered the surface. A surface with no compaction is the whole context.
+  let compactionIndex = -1
+  for (const point of surface.points) {
+    if (point.kind !== 'compaction') continue
+    const first = point.added.find((ref) => pool.has(ref))
+    if (first === undefined) continue
+    compactionIndex = Math.max(compactionIndex, shown.indexOf(first))
+  }
+  const context = surface.refs.filter((ref) => pool.has(ref))
+  const last = chat.length > 0 ? chat[chat.length - 1] : undefined
 
   const of = (refs: string[]): ConversationMessage[] => refs.flatMap((ref) => {
     const message = pool.get(ref)
     return message === undefined ? [] : [{ ...message, ref }]
   })
 
+  // A compaction summary and a trimmed tool result are chat markers, not text: the
+  // summary stands in for turns the chat no longer reads, and a trim names the
+  // shortening that happened to a result the chat shows in its shortened form.
   const groupOf = new Map<string, number>()
+  const kindOf = new Map<string, 'summary' | 'prune'>()
   let collapsed = 0
-  compactionGroups.forEach((refs, group) => {
-    const isTurn = refs.some((ref) => pool.get(ref)?.role === 'assistant')
-    const nextIsTurn = (compactionGroups[group + 1] ?? []).some((ref) => pool.get(ref)?.role === 'assistant')
-    const allUser = refs.every((ref) => pool.get(ref)?.role === 'user')
-    if (!isTurn && !(allUser && nextIsTurn)) return
-    collapsed += refs.length
-    const marker = isTurn ? group : group + 1
-    for (const ref of refs) if (!groupOf.has(ref)) groupOf.set(ref, marker)
-  })
+  for (const point of surface.points) {
+    const marker = point.kind === 'compaction'
+      ? point.added.find((ref) => pool.has(ref))
+      : point.rewritten.map((pair) => pair.after).find((ref) => pool.has(ref))
+    if (marker === undefined) continue
+    groupOf.set(marker, groupOf.size)
+    kindOf.set(marker, point.kind === 'compaction' ? 'summary' : 'prune')
+    collapsed += 1
+  }
   const tag = (list: ConversationMessage[]): ConversationMessage[] => list.map((message) => {
     const group = groupOf.get(message.ref)
-    return group === undefined ? message : { ...message, compaction: group }
+    return group === undefined ? message : { ...message, compaction: group, compactionKind: kindOf.get(message.ref) ?? 'summary' }
   })
 
-  const messages = tag(of(display))
+  const messages = tag(of(shown))
   const seeded = tag(of(context))
   const truncatedEntries = seeded.filter((message) => message.truncated).length
 
@@ -241,7 +296,11 @@ export function reconstruct(spans: PhoenixSpanRecord[]): { messages: Conversatio
       context: seeded.length,
       lastInputTokens: last?.inputTokens ?? 0,
       compactionIndex,
-      compactions: compactionGroups.length,
+      compactions: surface.compactions,
+      trims: surface.trims,
+      surfaceRefs: surface.refs.length,
+      surfaceMissing: surface.missing.length,
+      headTrimmed: surface.headTrimmed,
       collapsed,
       resyncReasons,
       rootChainOk,
@@ -292,7 +351,7 @@ export function transcriptOf(messages: ConversationMessage[]): TranscriptRow[] {
     if (typeof message.compaction === 'number') {
       if (!shownCompactions.has(message.compaction)) {
         shownCompactions.add(message.compaction)
-        rows.push({ role: 'compaction', kind: 'summary' })
+        rows.push({ role: 'compaction', kind: message.compactionKind ?? 'summary' })
       }
       continue
     }

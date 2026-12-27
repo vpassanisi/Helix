@@ -3,6 +3,12 @@
   import Preview from './previews/ConversationPickerPreview.svelte'
   import { conversationRows, pinnedConversationRows } from './fixtures.js'
 
+  /**
+   * Rows the size read answered nothing for. A row draws no size then, and not a
+   * zero, because a made-up size is worse than an absent one.
+   */
+  const unsizedConversationRows = conversationRows.map((row) => ({ ...row, contextTokens: undefined }))
+
   const { Story } = defineMeta({
     title: 'Chat/ConversationPicker',
     component: Preview,
@@ -19,6 +25,12 @@
 </script>
 
 <Story name="Populated" />
+
+<!-- Each row's subtitle carries the size of the context when that conversation last asked its model. -->
+<Story name="Context sizes" args={{ rows: pinnedConversationRows }} />
+
+<!-- The size read answered nothing: the rows stay, the sizes do not appear. -->
+<Story name="No context sizes" args={{ rows: unsizedConversationRows }} />
 
 <!-- Two sections: the pinned rows with the conversation on screen first, the rest collapsed below. -->
 <Story

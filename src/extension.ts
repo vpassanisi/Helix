@@ -184,7 +184,13 @@ class ExtensionApp {
     this.conversationLoader = new ConversationLoaderController({
       secrets: this.context.secrets,
       currentSession: () => this.session.currentSessionId,
-      publishResult: (sessionId, name, kind, text) => this.sidebar.post({ type: 'commandResult', sessionId, name, kind, text }),
+      publishResult: (sessionId, name, kind, text, contextTokens) => {
+        // The chat shows the rule and the size it loaded. The full fidelity report,
+        // which names dropped spans, missing bodies and repaired calls, goes to the
+        // Output log, where the exporter's own lines already are.
+        if (text !== undefined && text !== '') this.outputChannel.appendLine(text)
+        this.sidebar.post({ type: 'commandResult', sessionId, name, kind, text, ...(contextTokens === undefined ? {} : { contextTokens }) })
+      },
       publishTranscript: (sessionId, rows) => this.sidebar.post({ type: 'transcriptSeed', sessionId, messages: rows }),
       loadSession: (sessionId) => this.session.loadSession(sessionId),
     })

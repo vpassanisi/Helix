@@ -47,6 +47,12 @@ export interface CommandResult {
   kind: 'success' | 'error'
   text?: string
   commandId?: string
+  /**
+   * The size of the context a restored conversation carries, counted by the
+   * provider on the conversation's last model call. Reported apart from `text`
+   * so the chat can show it under the rule without reading the report.
+   */
+  contextTokens?: number
 }
 
 /** The `/name` token the caret is inside, while the composer is naming a command. */

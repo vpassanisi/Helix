@@ -1,12 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { reconstruct, spanRecord, transcriptOf, type PhoenixSpanRecord } from '../shared/phoenix-reconstruct.js'
+import { describeContext, reconstruct, spanRecord, transcriptOf, type PhoenixSpanRecord, type ReconstructionStats } from '../shared/phoenix-reconstruct.js'
 
-type Entry = { role: string; content: Array<{ type: string; text?: string; id?: string; name?: string; arguments?: unknown }> }
+type Entry = { role: string; content: Array<{ type: string; text?: string; id?: string; name?: string; arguments?: unknown }>; toolCallId?: string }
 
 /** A chat span, as Phoenix stores one: attributes is a JSON string of the DSH fields. */
 function chatSpan(turn: number, step: number, entries: Record<string, Entry>, extra: {
   refs?: { input?: { list: string[] }; output?: { list: string[] } }
+  /** `dsh.resync.checkpoint`: true carries the whole list, absent means a delta. */
+  checkpoint?: boolean
+  reason?: string
   resyncReason?: string
   prevRoot?: string
   root?: string
@@ -24,7 +27,9 @@ function chatSpan(turn: number, step: number, entries: Record<string, Entry>, ex
         messages: { entries: JSON.stringify(entries) },
         ...(extra.refs === undefined ? {} : { refs: extra.refs }),
         context: { root: extra.root ?? `r${String(turn)}${String(step)}`, prev_root: extra.prevRoot ?? null },
-        ...(extra.resyncReason === undefined ? {} : { resync: { checkpoint: 'cp', reason: extra.resyncReason } }),
+        ...(extra.checkpoint === undefined && extra.reason === undefined && extra.resyncReason === undefined
+          ? {}
+          : { resync: { checkpoint: extra.checkpoint === true, reason: extra.reason ?? extra.resyncReason ?? '' } }),
       },
     }),
   })
@@ -33,24 +38,31 @@ function chatSpan(turn: number, step: number, entries: Record<string, Entry>, ex
 const user = (text: string): Entry => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (text: string): Entry => ({ role: 'assistant', content: [{ type: 'text', text }] })
 
-test('the history is every entry and ref seen, the context begins at the last compaction', () => {
+test('the history is every entry and ref seen, the context is the surface the last call was given', () => {
   const spans = [
-    chatSpan(1, 1, { m1: user('first ask'), m2: assistant('first answer') }, { refs: { input: { list: ['m1', 'm2'] }, output: { list: ['m2'] } } }),
-    chatSpan(2, 1, { m3: user('second ask'), m4: assistant('summary of the above') }, { resyncReason: 'prefix_broken,compaction,user_message' }),
-    chatSpan(3, 1, { m5: user('third ask') }, { refs: { input: { list: ['m3', 'm4', 'm5'] }, output: { list: ['m5'] } } }),
+    // A session opens with a checkpoint, which carries the whole list it sent.
+    chatSpan(1, 1, { m1: user('first ask'), m2: assistant('first answer') }, { checkpoint: true, reason: 'session_start', refs: { input: { list: ['m1'] }, output: { list: ['m2'] } } }),
+    // A delta names only what is new to the next call.
+    chatSpan(2, 1, { m3: user('second ask'), m4: assistant('second answer') }, { refs: { input: { list: ['m3'] }, output: { list: ['m4'] } } }),
+    // A compaction replaces the history with a summary and a tail: the list comes
+    // back shorter and its prefix no longer matches, so the checkpoint adopts it.
+    chatSpan(3, 1, { m5: user('summary of the above') }, { checkpoint: true, reason: 'prefix_broken,compaction', refs: { input: { list: ['m5', 'm3', 'm4'] }, output: { list: [] } } }),
+    chatSpan(4, 1, { m6: user('third ask'), m7: assistant('third answer') }, { refs: { input: { list: ['m6'] }, output: { list: ['m7'] } } }),
   ]
 
   const { messages, context, stats } = reconstruct(spans)
-  assert.deepEqual(messages.map((message) => message.ref), ['m1', 'm2', 'm3', 'm4', 'm5'])
+  assert.deepEqual(messages.map((message) => message.ref), ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'], 'the chat shows every message the conversation ever had')
   assert.equal(stats.compactions, 1)
   assert.ok(stats.compactionIndex >= 0)
-  assert.deepEqual(context.map((message) => message.ref), ['m3', 'm4', 'm5'])
+  assert.deepEqual(context.map((message) => message.ref), ['m5', 'm3', 'm4', 'm6', 'm7'], 'the resumed context is the provider’s own list, in its order')
+  assert.equal(stats.surfaceRefs, 5)
+  assert.equal(stats.surfaceMissing, 0)
 })
 
 test('a compaction is one marker row and its text is not shown', () => {
   const spans = [
-    chatSpan(1, 1, { m1: user('ask'), m2: assistant('answer') }),
-    chatSpan(2, 1, { m3: assistant('the compaction summary') }, { resyncReason: 'compaction' }),
+    chatSpan(1, 1, { m1: user('ask'), m2: assistant('answer') }, { checkpoint: true, reason: 'session_start', refs: { input: { list: ['m1'] }, output: { list: ['m2'] } } }),
+    chatSpan(2, 1, { m3: assistant('the compaction summary') }, { checkpoint: true, reason: 'prefix_broken,compaction', refs: { input: { list: ['m3'] }, output: { list: [] } } }),
   ]
 
   const rows = transcriptOf(reconstruct(spans).messages)
@@ -185,21 +197,40 @@ test('a user row loses the context the harness injects, not the words that were 
 
 test('two compactions leave the context at the last one, and each is one marker row', () => {
   const spans = [
-    chatSpan(1, 0, { m1: user('ask one'), m2: assistant('answer one') }, { refs: { input: { list: ['m1'] }, output: { list: ['m2'] } } }),
-    chatSpan(2, 0, { m3: assistant('summary one') }, { resyncReason: 'prefix_broken,compaction' }),
-    chatSpan(3, 0, { m4: user('ask two') }, { refs: { input: { list: ['m3', 'm4'] }, output: { list: [] } } }),
-    chatSpan(4, 0, { m5: assistant('summary two') }, { resyncReason: 'prefix_broken,compaction' }),
-    chatSpan(5, 0, { m6: user('ask three') }, { refs: { input: { list: ['m5', 'm6'] }, output: { list: ['m6'] } } }),
+    chatSpan(1, 0, { m1: user('ask one'), m2: assistant('answer one') }, { checkpoint: true, reason: 'session_start', refs: { input: { list: ['m1'] }, output: { list: ['m2'] } } }),
+    chatSpan(2, 0, { m3: user('ask two'), m4: assistant('answer two') }, { refs: { input: { list: ['m3'] }, output: { list: ['m4'] } } }),
+    chatSpan(3, 0, { m5: assistant('summary one') }, { checkpoint: true, reason: 'prefix_broken,compaction', refs: { input: { list: ['m5', 'm3', 'm4'] }, output: { list: [] } } }),
+    chatSpan(4, 0, { m6: user('ask three'), m7: assistant('answer three') }, { refs: { input: { list: ['m6'] }, output: { list: ['m7'] } } }),
+    chatSpan(5, 0, { m8: assistant('summary two') }, { checkpoint: true, reason: 'prefix_broken,compaction', refs: { input: { list: ['m8', 'm7'] }, output: { list: [] } } }),
+    chatSpan(6, 0, { m9: user('ask four'), m10: assistant('answer four') }, { refs: { input: { list: ['m9'] }, output: { list: ['m10'] } } }),
   ]
   const { messages, context, stats } = reconstruct(spans)
   const rows = transcriptOf(messages)
 
   assert.equal(stats.compactions, 2)
-  assert.equal(messages[4]?.ref, 'm5', 'the second summary keeps its compaction turn')
+  assert.equal(messages[4]?.ref, 'm5', 'the first summary keeps its compaction turn')
   assert.equal(messages[0]?.compaction, undefined, 'a message outside a compaction names none')
-  assert.deepEqual(context.map((message) => message.ref), ['m5', 'm6'], 'the resumed context begins at the last summary')
+  assert.deepEqual(context.map((message) => message.ref), ['m8', 'm7', 'm9', 'm10'], 'the resumed context begins at the last summary')
   assert.deepEqual(rows.filter((row) => row.role === 'compaction').length, 2)
   assert.ok(!rows.some((row) => (row.text ?? '').includes('summary')))
+})
+
+test('a tool-result trim keeps every message, so the context does not start at it', () => {
+  const spans = [
+    chatSpan(1, 0, { m1: user('ask'), m2: { role: 'tool', content: [{ type: 'text', text: 'the whole 400-page diff' }], toolCallId: 'call-1' } }, { checkpoint: true, reason: 'session_start', refs: { input: { list: ['m1'] }, output: { list: ['m2'] } } }),
+    // DSH shortened the result in place. The rewritten body is a new ref at the same
+    // place, so the list comes back the same length with one ref swapped into it: a
+    // prefix break with nothing dropped, which is a trim and not a compaction.
+    chatSpan(2, 0, { m3: { role: 'tool', content: [{ type: 'text', text: 'the diff, trimmed' }], toolCallId: 'call-1' } }, { checkpoint: true, reason: 'prefix_broken', refs: { input: { list: ['m1', 'm3'] }, output: { list: [] } } }),
+    chatSpan(3, 0, { m4: assistant('answer') }, { refs: { input: { list: ['m4'] }, output: { list: [] } } }),
+  ]
+  const { messages, context, stats } = reconstruct(spans)
+
+  assert.equal(stats.trims, 1, 'the swap is counted as a trim')
+  assert.equal(stats.compactions, 0, 'and never as a compaction')
+  assert.equal(stats.compactionIndex, -1, 'a trim is not where a context starts')
+  assert.deepEqual(context.map((message) => message.ref), ['m1', 'm3', 'm4'], 'the messages before the trim are still in the context')
+  assert.deepEqual(messages.map((message) => message.ref), ['m1', 'm3', 'm4'], 'the chat shows the result once, in the form the provider last read')
 })
 
 test('a ref with no published body is named as unresolved, never invented', () => {
@@ -295,4 +326,29 @@ test('a packed list whose length is not a whole ref is read as no list', () => {
     dsh: { turn: 1, step: 0, refs: { algorithm: 'sha256-12', input: { packed: '***' } } },
   })))
   assert.deepEqual(span.inputRefs, [], 'a truncated attribute is a gap the report names, never a partial ref')
+})
+
+test('the context line names the size the last model call was given', () => {
+  const stats = (over: Partial<ReconstructionStats>): ReconstructionStats => ({
+    spans: 40, chatSpans: 12, pooled: 300, unresolved: 0, unresolvedRefs: [], truncatedEntries: 0,
+    checkpoints: 1, lastCheckpointReason: 'compaction', display: 604, context: 412,
+    compactionIndex: 192, compactions: 3, trims: 2, surfaceRefs: 412, surfaceMissing: 0, headTrimmed: 0,
+    collapsed: 5, resyncReasons: 'compaction=1',
+    lastInputTokens: 128908, rootChainOk: true, outOfOrder: 0, ...over,
+  })
+
+  assert.deepEqual(describeContext(stats({})).split('\n'), [
+    'context: 128,908 tokens as the last model call was given it, 412 messages from compaction 192, of 604 the chat shows',
+    'tool results trimmed: 2 in place, every message kept',
+  ], 'the trim is reported as a shortening, not as a place where the context starts')
+  assert.equal(describeContext(stats({ trims: 0, context: 1 })).split('\n')[0],
+    'context: 128,908 tokens as the last model call was given it, 1 message from compaction 192, of 604 the chat shows')
+  assert.equal(describeContext(stats({ trims: 0, lastInputTokens: 0 })),
+    'context: no token count in the export, 412 messages from compaction 192, of 604 the chat shows',
+    'an export with no usage on its last call answers no size, and zero is not a size')
+  assert.equal(describeContext(stats({ trims: 0, compactionIndex: -1 })).split('\n')[0],
+    'context: 128,908 tokens as the last model call was given it, 412 messages the whole conversation, of 604 the chat shows')
+  assert.deepEqual(describeContext(stats({ trims: 0, surfaceMissing: 17 })).split('\n')[1],
+    'context gaps: 17 messages the provider was given and the export left no body for',
+    'a message the provider saw and the export dropped is named, not quietly left out')
 })

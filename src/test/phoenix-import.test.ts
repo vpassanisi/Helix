@@ -258,7 +258,7 @@ test('the persistence reader admits every rebuilt row and derives the messages',
 test('the rebuilt context begins at the last compaction', () => {
   const spans = [
     span(0, 0, { u1: user('ask before the summary'), a1: { role: 'assistant', content: [{ type: 'text', text: 'answer before' }] } }, { input: ['u1'], output: ['a1'] }),
-    span(1, 0, { c1: user('summary of the above'), a2: { role: 'assistant', content: [{ type: 'text', text: 'acknowledged' }] } }, { output: ['a2'], reason: 'compaction', checkpoint: true }),
+    span(1, 0, { c1: user('summary of the above'), a2: { role: 'assistant', content: [{ type: 'text', text: 'acknowledged' }] } }, { input: ['c1', 'a2'], output: ['a2'], reason: 'compaction', checkpoint: true }),
     span(2, 0, { u2: user('ask after'), a3: { role: 'assistant', content: [{ type: 'text', text: 'new answer' }] } }, { input: ['u2'], output: ['a3'] }),
   ]
   const built = buildImportedLog({ conversationId: 'session-a', cwd: '/repo', spans })
@@ -409,7 +409,7 @@ test('a message entry with no text of it writes no surface node', () => {
 test('a conversation whose early turns the compaction collapsed opens no empty turn', () => {
   const spans = [
     span(0, 0, { u1: user('ask before'), a1: { role: 'assistant', content: [{ type: 'text', text: 'before' }] } }, { input: ['u1'], output: ['a1'] }),
-    span(1, 0, { c1: user('summary of the above'), a2: { role: 'assistant', content: [{ type: 'text', text: 'acknowledged' }] } }, { output: ['a2'], reason: 'compaction', checkpoint: true }),
+    span(1, 0, { c1: user('summary of the above'), a2: { role: 'assistant', content: [{ type: 'text', text: 'acknowledged' }] } }, { input: ['c1', 'a2'], output: ['a2'], reason: 'compaction', checkpoint: true }),
     // Spans of the collapsed turns are still read, and carry no message in scope.
     span(2, 0, {}, {}),
     span(3, 0, { u2: user('ask after'), a3: { role: 'assistant', content: [{ type: 'text', text: 'after' }] } }, { input: ['u2'], output: ['a3'] }),
@@ -452,5 +452,33 @@ test('a reused session id rebuilds every run, in the order they happened', () =>
   assert.equal(built.stats.assistantMessages, 3, 'no assistant of either run is lost')
   assert.equal(built.stats.userMessages, 3)
   assert.equal(built.stats.steps, 3)
+  assertAdmitted(built)
+})
+
+test('a tool-result trim keeps the turns before it in the resumed log', () => {
+  const spans = [
+    span(0, 0, {
+      s1: system('the harness system prompt'),
+      u1: user('ask first'),
+      a1: { role: 'assistant', content: [{ type: 'text', text: 'looking now' }, call('call-1', 'bash', '{"command":"ls"}')] },
+    }, { input: ['s1', 'u1'], output: ['a1'], reason: 'session_start', checkpoint: true }),
+    span(0, 1, {
+      r1: toolAnswerNamed('call-1', 'the whole 400-page diff'),
+      a2: { role: 'assistant', content: [{ type: 'text', text: 'answered' }] },
+    }, { input: ['r1'], output: ['a2'], tokens: { input: 40, output: 6 } }),
+    // DSH shortened the result in place: the same call, a new body, so a new ref
+    // where the old one stood. The turns before it are still in the provider's list.
+    span(1, 0, { r2: toolAnswerNamed('call-1', 'the diff, trimmed') }, { input: ['s1', 'u1', 'a1', 'r2', 'a2'], output: [], reason: 'prefix_broken', checkpoint: true }),
+    span(1, 1, { a3: { role: 'assistant', content: [{ type: 'text', text: 'after the trim' }] } }, { input: [], output: ['a3'], tokens: { input: 42, output: 4 } }),
+  ]
+
+  const built = buildImportedLog({ conversationId: 'session-a', cwd: '/repo', spans })
+  const text = JSON.stringify(built.events)
+
+  assert.equal(built.stats.trims, 1, 'the swap is a shortening')
+  assert.equal(built.stats.compactionIndex, -1, 'and not a place where a context begins')
+  assert.ok(text.includes('ask first'), 'the turn before the trim is in the context the load resumes from')
+  assert.ok(text.includes('after the trim'))
+  assert.ok(!text.includes('400-page'), 'the log carries the result in the form the provider last read, not the body the trim replaced')
   assertAdmitted(built)
 })

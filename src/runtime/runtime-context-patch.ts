@@ -101,6 +101,8 @@ export function buildRuntimePatchLines(options: RuntimeOptions): string[] {
     // switch arrives as config rather than a runtime disable row: the plugin
     // then takes out both the tool and its prompt section.
     `        enabled: ${!normalizeDisabledToolBundles(options.disabledToolBundles ?? []).includes(GEN_UI_TOOL_BUNDLE_ID)}`,
+    '    - id: helix-date-context',
+    `      name: ${yamlString(new URL('./dsh-date-context-plugin.js', import.meta.url).href)}`,
   )
   // Helix's session backend carries the store root in its own config, and takes
   // DSH's shipped entry out of the context when it is installed.

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
   import { Check, ChevronDown, Copy, History, LoaderCircle, Pin, Plus, RefreshCw, SquarePen, X } from '@lucide/svelte'
-  import { rowSubtitle } from '../lib/conversation-format.js'
+  import { exactTokens, rowSubtitle } from '../lib/conversation-format.js'
   import { copyToClipboard } from '../lib/clipboard-copy.js'
   import { splitConversationRows, type ConversationSummary } from '../lib/conversation-rows.js'
   import type { ConversationPickerProps } from '../types.js'
@@ -119,6 +119,17 @@
     }, 2_000)
   }
 
+  /**
+   * What a row says about itself when the reader hovers it: the id, where the title
+   * came from, and the context size the row's subtitle only rounds.
+   */
+  function rowTooltip(row: ConversationSummary): string {
+    const size = row.contextTokens === undefined
+      ? ''
+      : ` · context ${exactTokens(row.contextTokens)} when it last asked its model`
+    return `${row.conversationId} · title from ${row.titleSource}${size}${row.conversationId === loadingId ? ' · loading' : ''}`
+  }
+
   onDestroy(() => {
     if (copyTimer !== undefined) clearTimeout(copyTimer)
   })
@@ -172,7 +183,7 @@
           type="button"
           aria-pressed={row.conversationId === activeConversationId}
           aria-busy={row.conversationId === loadingId}
-          title={`${row.conversationId} · title from ${row.titleSource}${row.conversationId === loadingId ? ' · loading' : ''}`}
+          title={rowTooltip(row)}
           disabled={restoring}
           onclick={() => load(row.conversationId)}
         >

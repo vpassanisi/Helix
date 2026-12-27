@@ -27,11 +27,11 @@ export class ChatTranscript {
 
   constructor(private readonly onActivity: () => void) {}
 
-  appendMessage(role: ChatRole, label: string, text: string, context?: SelectionMetadata, browserLabels?: string[]): number {
+  appendMessage(role: ChatRole, label: string, text: string, context?: SelectionMetadata, browserLabels?: string[], contextTokens?: number): number {
     this.finishThinking()
     if (role !== 'user') this.onActivity()
     const id = this.nextMessageId++
-    this.messages = [...this.messages, { id, role, label, text, context, browserLabels }]
+    this.messages = [...this.messages, { id, role, label, text, context, browserLabels, contextTokens }]
     void this.scrollToBottom()
     return id
   }

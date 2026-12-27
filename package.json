@@ -2,7 +2,7 @@
   "name": "helix-vscode",
   "displayName": "Helix",
   "description": "A VS Code sidebar Webview UI for Helix.",
-  "version": "0.0.334",
+  "version": "0.0.344",
   "publisher": "local",
   "license": "MIT",
   "repository": {

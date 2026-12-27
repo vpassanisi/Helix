@@ -1,7 +1,7 @@
 import { type ConversationMetaStore } from './conversation-file-store.js'
-import { phoenixSource } from './phoenix-endpoint.js'
+import { phoenixSource, type PhoenixSource } from './phoenix-endpoint.js'
 import { phoenixGraphQL, traceSpansQuery, spanNodesOf } from '../shared/phoenix-api.js'
-import { conversationRows, firstPromptOf, modelOf, sessionRowsOf, sessionsPageQuery } from '../shared/phoenix-conversations.js'
+import { conversationRows, contextTokensOf, contextTokensQuery, firstPromptOf, modelOf, sessionRowsOf, sessionsPageQuery } from '../shared/phoenix-conversations.js'
 import { spanRecord } from '../shared/phoenix-reconstruct.js'
 import type { ConversationSummary } from '../shared/conversation-rows.js'
 import * as vscode from 'vscode'
@@ -68,6 +68,11 @@ export class ConversationListController {
     // The untitled page shows at once. Titling the first rows runs after it and
     // republishes, so the reader is not told a count is in flight.
     this.options.publish(conversationRows(sessions, chosen))
+    // One request sizes the whole page, so a row can say how big the context was
+    // when its conversation last asked its model.
+    const ids = sessions.map((session) => session.conversationId)
+    const tokens = ids.length === 0 ? new Map<string, number>() : await this.readContextTokens(source, ids, said)
+    if (tokens.size > 0) this.options.publish(conversationRows(sessions, { ...chosen, tokens }))
     const prompts = new Map<string, string>()
     const models = new Map<string, string>()
     await Promise.all(sessions.slice(0, TITLE_LIMIT_SESSIONS).map(async (session) => {
@@ -80,12 +85,28 @@ export class ConversationListController {
       const model = modelOf(records)
       if (model.length > 0) models.set(session.conversationId, model)
     }))
-    const rows = conversationRows(sessions, { ...chosen, prompts, models })
-    said(`rows=${String(rows.length)} titled=${String(prompts.size)}`)
+    const rows = conversationRows(sessions, { ...chosen, prompts, models, tokens })
+    said(`rows=${String(rows.length)} titled=${String(prompts.size)} sized=${String(tokens.size)}`)
     this.loaded = before === undefined ? rows : [...this.loaded, ...rows]
     this.options.publish(this.loaded, this.loaded.length === 0
       ? `project ${source.project} lists no conversations\n${source.notes.join('\n')}`
       : undefined)
+  }
+
+  /**
+   * The context size of every conversation on the page, in one request.
+   *
+   * A page of 45 conversations answers in half a second, so a row is priced
+   * without walking a single trace. A read that fails leaves the sizes out: the
+   * picker still lists the conversations, and a missing size is honest.
+   */
+  private async readContextTokens(source: PhoenixSource, ids: readonly string[], said: (line: string) => void): Promise<Map<string, number>> {
+    const call = await phoenixGraphQL(source.endpoint, source.headers, 'context sizes', contextTokensQuery(source.project, ids), 30_000)
+    if (!call.ok) {
+      said(`context sizes failed: ${call.error}`)
+      return new Map()
+    }
+    return contextTokensOf(call.data, ids)
   }
 
   /** Name or pin a conversation, and show the rows again at once. */

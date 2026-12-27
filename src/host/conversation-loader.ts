@@ -2,7 +2,7 @@ import * as vscode from 'vscode'
 import { CONVERSATION_LOADER_COMMAND } from '../shared/commands.js'
 import { buildImportedLog, describeImport } from '../shared/phoenix-import.js'
 import { fetchConversation } from '../shared/phoenix-api.js'
-import { reconstruct, transcriptOf, type TranscriptRow } from '../shared/phoenix-reconstruct.js'
+import { describeContext, reconstruct, transcriptOf, type TranscriptRow } from '../shared/phoenix-reconstruct.js'
 import { phoenixSource } from './phoenix-endpoint.js'
 
 // The name is on the wire, so the Webview reads it too. It lives in the shared
@@ -13,7 +13,7 @@ export interface ConversationLoaderOptions {
   secrets: vscode.SecretStorage
   /** The chat the note and the restored turns are posted to. */
   currentSession: () => string
-  publishResult: (sessionId: string, name: string, kind: 'success' | 'error', text: string) => void
+  publishResult: (sessionId: string, name: string, kind: 'success' | 'error', text: string, contextTokens?: number) => void
   publishTranscript: (sessionId: string, rows: TranscriptRow[]) => void
   /** Make a session the chat shows, clearing what it showed before. */
   loadSession: (sessionId: string) => Promise<void>
@@ -35,8 +35,8 @@ export class ConversationLoaderController {
     // A note lands in the chat that shows it. Before the session moves that is the
     // one on screen; after it, the chat shows the conversation, and the Webview
     // drops a report for a session it no longer owns.
-    const note = (into: string, kind: 'success' | 'error', body: string): void => {
-      this.options.publishResult(into, CONVERSATION_LOADER_COMMAND, kind, body)
+    const note = (into: string, kind: 'success' | 'error', body: string, contextTokens?: number): void => {
+      this.options.publishResult(into, CONVERSATION_LOADER_COMMAND, kind, body, contextTokens)
     }
 
     const source = await phoenixSource(this.options.secrets)
@@ -73,11 +73,12 @@ export class ConversationLoaderController {
       ...lines,
       `traces: ${String(fetched.traceIds.length)} spans: ${String(fetched.spans.length)}`,
       `history: ${String(stats.display)} messages, ${String(stats.compactions)} compactions, ${String(stats.truncatedEntries)} truncated entries`,
+      describeContext(stats),
       `transcript: ${String(transcript.length)} rows restored into the chat`,
       `agent context: ${describeImport(imported.stats).split('\n').map((line) => `  ${line}`).join('\n')}`,
       restored
         ? 'the Agent resumes with this history.'
         : 'the Agent has no history: the read rebuilt no events, so the turns above are not in its context.',
-    ].join('\n'))
+    ].join('\n'), restored && stats.lastInputTokens > 0 ? stats.lastInputTokens : undefined)
   }
 }

@@ -13,6 +13,5 @@
 <Story name="Pruned" args={{ entry: { ...entry, kind: 'prune', pruneCount: 3 } }} />
 <Story name="Subagent" args={{ subagent: true }} />
 <!-- A conversation read back from Phoenix: the same rule, grey, and its report starts collapsed. -->
-<Story name="History loaded" args={{ variant: 'history', entry: undefined, label: 'History loaded', detail: historyLoadedMessage.text, open: false }} />
+<Story name="History loaded" args={{ variant: 'history', entry: undefined, label: 'History loaded', contextTokens: 128908 }} />
 <!-- The same rule with the report open, which is what one click on it does. -->
-<Story name="History loaded open" args={{ variant: 'history', entry: undefined, label: 'History loaded', detail: historyLoadedMessage.text, open: true }} />
